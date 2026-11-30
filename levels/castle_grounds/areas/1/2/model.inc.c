@@ -391,7 +391,7 @@ static const Gfx castle_grounds_seg7_dl_07009010[] = {
 };
 
 // 0x07009330 - 0x07009568
-static const Gfx castle_grounds_seg7_dl_07009330[] = {
+const Gfx castle_grounds_seg7_dl_07009330[] = {
 #ifdef ENHANCE_LEVEL_TEXTURES
     gsDPSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, castle_grounds_seg7_texture_07003000),
 #else

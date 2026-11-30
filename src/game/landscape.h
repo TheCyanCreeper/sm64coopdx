@@ -28,6 +28,7 @@ Gfx *geo_landscape_backdrop(s32 context, struct GraphNode *node, Mat4 matrix);
 Gfx *geo_landscape_rim(s32 context, struct GraphNode *node, Mat4 matrix);
 
 bool landscape_hide_home_actor(const struct Object *o);
+int landscape_current_force(float x, float z);
 f32 landscape_water_level(f32 x, f32 z, f32 existing);
 Gfx *geo_landscape_features(s32 context, struct GraphNode *node, Mat4 matrix);
 

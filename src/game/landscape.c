@@ -1,6 +1,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include "engine/math_util.h"
 #include "engine/surface_collision.h"
 #include <ultra64.h>
 #include "sm64.h"
@@ -21,6 +22,7 @@
 #include "pc/configfile.h"
 #include "segment2.h"
 #include "levels/castle_courtyard/header.h"
+#include "levels/castle_grounds/header.h"
 #include "macro_special_objects.h"
 
 // Keep native s16 vertices and the collision partition near Mario. Global cell
@@ -94,9 +96,17 @@ struct Climate {
     double woods, sand, ice, height, mountain, waterY, forest, oasis, volcanic, basin;
     enum { FRESH, COLD, FROZEN, MAGMA } liquid;
 };
-static double river_distance(double x, double z) {
+static double river_offset(double x, double z) {
     double warp = 32 * (noise(x, z, 37, 376) - .5) + 8 * (noise(x, z, 11, 87) - .5);
-    return fabs(remainder(x + warp - 31, 67));
+    return remainder(x + warp - 31, 67);
+}
+static double river_distance(double x, double z) {
+    return fabs(river_offset(x, z));
+}
+static double garden_bank(double x, double z, double ground) {
+    double d = hypot(fmax(0, fabs(x) - 7.3), fmax(0, fabs(z + 19.0) - 5.3));
+    double foot = COURT_Y - 340 + 75 * smooth(d / 2.5);
+    return lerp(ground, foot, 1 - smooth(d / 4.5));
 }
 static struct Climate generate_climate(s64 x, s64 z) {
     double distance = fmax(fabs((double) x), fabs((double) z));
@@ -157,13 +167,9 @@ static struct Climate generate_climate(s64 x, s64 z) {
     c.sand *= 1 - snowline;
     c.waterY = WATER_Y + uplift;
     c.height += uplift;
-    // Mountain streams descend from hanging valleys over a bedrock step into the river below.
-    // Raise both bed and water so the clipped surface and swimming queries follow the same drop.
-    double reach = fabs(remainder(z + 5 * noise(x, z, 40, 581), 38));
-    double shelf = smooth((10 - reach) / 1.05) * smooth((width + 8 - riverDist) / 6);
-    double head = 1640 * mountain * (1 - smooth(ice / .55)) * shelf * (1 - basin);
-    c.height += head;
-    c.waterY += head;
+    // Rock escarpments rise on the banks. The main channel keeps its water level.
+    double bluff = smooth((riverDist - width * .75) / 1.25) * smooth((width + 9 - riverDist) / 5);
+    c.height += 1250 * mountain * (1 - ice) * (1 - basin) * bluff;
     c.basin = basin;
     c.forest = (1 - c.ice) * (1 - c.sand) * (1 - mountain) * smooth((noise(x, z, 39, 684) - .48) / .23)
                * outskirts;
@@ -203,10 +209,7 @@ static struct Climate generate_climate(s64 x, s64 z) {
         }
     }
     // Follow the garden footprint with a gently crowned bank outside its masonry.
-    double gardenDistance = hypot(fmax(0, fabs((double) x) - 8),
-                                  fmax(0, fabs(z + 19.5) - 4.5));
-    double pad = 1 - smooth(gardenDistance / 5);
-    c.height = lerp(c.height, COURT_Y - 270 + 38 * smooth(gardenDistance / 2), pad);
+    c.height = garden_bank(x, z, c.height);
     return c;
 }
 // World-coordinate tags survive origin shifts and distinguish wrapped slots on teleports.
@@ -324,7 +327,7 @@ enum {
 static Vtx backVertices[TERRAIN_PASSES][BACK_COUNT][40];
 static Gfx backTiles[TERRAIN_PASSES][BACK_COUNT][21], backList[4][BACK_COUNT + 32];
 static u8 backVisible[TERRAIN_PASSES][BACK_COUNT];
-static Vtx backWaterVertices[BACK_COUNT][TILE * TILE * 8];
+static Vtx backWaterVertices[BACK_COUNT][TILE * TILE * 14];
 static Gfx backWaterTiles[BACK_COUNT][TILE * TILE * 24 + 1], backWaterList[BACK_COUNT + 32];
 static bool backWet[BACK_COUNT];
 static Gfx *backWaterScroll;
@@ -375,7 +378,7 @@ static void build_backdrop(void) {
                         h[i] = lround(c.height);
                         level[i] = lround(c.waterY);
                     }
-                    water = water_cell(water, &backWaterVertices[tile][8 * (TILE * dz + dx)],
+                    water = water_cell(water, &backWaterVertices[tile][14 * (TILE * dz + dx)],
                                        (lx + dx) * CELL, (lz + dz) * CELL, h, level,
                                        grid[dz][dx]->climate.liquid, NULL);
                 }
@@ -458,7 +461,7 @@ static Gfx stemList[FEATURE_SITES * BLOOMS * 2 + 16];
 static Gfx rockList[FEATURE_SITES * (2 * ROCK_FACES + 10) + 32],
     flowerList[4 * FEATURE_SITES * BLOOMS + 32];
 extern u8 wiggler_seg5_texture_05008230[];
-static Vtx waterVertices[PATCHES * 8];
+static Vtx waterVertices[PATCHES * 14];
 static Gfx waterList[24 * PATCHES + 32];
 static Gfx *waterScroll;
 
@@ -494,6 +497,23 @@ f32 landscape_water_level(f32 x, f32 z, f32 existing) {
     double u = gx - floor(gx), v = gz - floor(gz), water = triangle_height(level, u, v);
     return triangle_height(h, u, v) < water ? water : existing;
 }
+// Use the same packed angle and speed index as a native flowing-water floor.
+int landscape_current_force(float x, float z) {
+    if (gCurrLevelNum != LEVEL_CASTLE_GROUNDS || gCurrAreaIndex != 1)
+        return -1;
+    double gx = originX + (double) x / CELL, gz = originZ + (double) z / CELL;
+    struct Climate c = sample(floor(gx), floor(gz));
+    double distance = river_distance(gx, gz);
+    if (fmax(fabs(gx), fabs(gz)) < 26 || c.basin > .16 || c.volcanic > .3
+        || (c.liquid != FRESH && c.liquid != COLD) || distance > 4.6)
+        return -1;
+    // The tangent to the meandering channel is perpendicular to its gradient.
+    double nx = river_offset(gx + .2, gz) - river_offset(gx - .2, gz);
+    double nz = river_offset(gx, gz + .2) - river_offset(gx, gz - .2);
+    int angle = lround(atan2(-nz, nx) * (128. / 3.141592653589793));
+    return ((distance < 1.7 ? 1 : distance < 3 ? 2 : 3) << 8) | (angle & 255);
+}
+
 static Gfx *feature_begin(Gfx *dl, const u8 *texture, bool clamp) {
     gDPPipeSync(dl++);
     gSPClearGeometryMode(dl++, G_LIGHTING | G_CULL_BACK);
@@ -510,9 +530,86 @@ static void feature_end(Gfx *dl) {
     gDPSetCombineMode(dl++, G_CC_SHADE, G_CC_SHADE);
     gSPEndDisplayList(dl++);
 }
+// A spring on one riverbank feeds a narrow cascade into a plunge pool. Only
+// accept a continuous downhill route with a wet toe and enough exposed relief.
+struct BankFall {
+    s64 band, row, toe, spring;
+    bool valid;
+};
+static struct BankFall fallCache[64];
+static struct BankFall *bank_fall(s64 x, s64 z) {
+    s64 band = (s64) floor((x + 2.) / 67), row = (s64) floor(z / 24.);
+    u32 seed = hash(band, row, 7345);
+    if (z != row * 24 + 3 + seed % 18)
+        return NULL;
+    struct BankFall *f = &fallCache[seed % 64];
+    if (!f->valid || f->band != band || f->row != row) {
+        *f = (struct BankFall) { .band = band, .row = row, .valid = true };
+        int side = (seed & 64) ? 1 : -1;
+        s64 center = band * 67 + 31;
+        double closest = 100;
+        for (int n = -21; n <= 21; n++) {
+            double d = river_distance(band * 67 + 31 + n, z + .5);
+            if (d < closest) {
+                closest = d;
+                center = band * 67 + 31 + n;
+            }
+        }
+        double previous = -10000;
+        bool pool = false;
+        for (int n = 0; n <= 12; n++) {
+            s64 sx = center + side * n;
+            struct Climate a = sample(sx, z), b = sample(sx, z + 1);
+            if (a.mountain < .43 || a.liquid != FRESH || b.liquid != FRESH || a.volcanic > .1
+                || a.basin > .2 || a.waterY != WATER_Y)
+                break;
+            double h = (a.height + b.height) * .5;
+            if (h < WATER_Y - 35) {
+                f->toe = sx;
+                pool = true;
+            } else if (!pool || h < previous - 20)
+                break;
+            else if (h > WATER_Y + 720 && llabs(sx - f->toe) >= 2) {
+                f->spring = sx;
+                break;
+            }
+            previous = h;
+        }
+        if (!f->spring)
+            f->toe = 0;
+    }
+    return (x >= (f->toe < f->spring ? f->toe : f->spring)
+            && x < (f->toe > f->spring ? f->toe : f->spring))
+               ? f
+               : NULL;
+}
+static Gfx *draw_bank_fall(Gfx *dl, Vtx *v, const struct BankFall *fall, s64 wx, int x, int z,
+                           const double h[4]) {
+    // Two quads meet on the terrain triangle diagonal, so even the steepest
+    // face has the same profile as its collision and no air gap beneath it.
+    for (int col = 0; col < 3; col++) {
+        for (int side = 0; side < 2; side++) {
+            double along = wx - fall->spring + col * .5;
+            double width = .09 + .29 * smooth(fabs(along) / 1.4);
+            double b = .5 + (side ? width : -width);
+            double a = col == 1 ? 1 - b : col * .5;
+            double y = triangle_height(h, a, b);
+            int opacity = 209 * smooth((y - WATER_Y + 12) / 75);
+            make_vertex(v, col * 2 + side, x + CELL * a, y + 7, z + CELL * b, (s16) lround(-y * 2),
+                        side * 1024, 213, 238, 255, col != 1 && wx + (s64) a == fall->spring ? 0 : opacity);
+        }
+    }
+    gSPVertex(dl++, v, 6, 0);
+    gSP2Triangles(dl++, 0, 1, 2, 0, 2, 1, 3, 0);
+    gSP2Triangles(dl++, 2, 3, 4, 0, 4, 3, 5, 0);
+    return dl;
+}
 // Clip each water polygon on the very same diagonal used by Mario's floor.
 static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], const double level[4],
                        int liquid, struct Surface **lid) {
+    s64 wx = originX + x / CELL, wz = originZ + z / CELL;
+    struct BankFall *fall = bank_fall(wx, wz);
+    if (fall) dl = draw_bank_fall(dl, verts + 8, fall, wx, x, z, h);
     if (h[0] >= level[0] && h[1] >= level[1] && h[2] >= level[2] && h[3] >= level[3])
         return dl;
     bool solid = liquid == FROZEN || liquid == MAGMA;
@@ -541,15 +638,11 @@ static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], con
             }
         }
         if (count >= 3) {
-            if (!solid && fabs(level[2] - level[0]) > 200) {
-                // Tall Tall Mountain maps the moving water along the fall line.
+            if (!solid && river_distance(wx + .5, wz + .5) < 5 && sample(wx, wz).basin < .16) {
                 for (int k = 0; k < count; k++) {
-                    verts[k].v.tc[1] = (s16) ((verts[k].v.ob[0] - x) * 2);
-                    verts[k].v.tc[0] = (s16) (verts[k].v.ob[1] * 2);
-                    verts[k].v.cn[0] = 225;
-                    verts[k].v.cn[1] = 242;
-                    verts[k].v.cn[2] = 255;
-                    verts[k].v.cn[3] = 205;
+                    double u = (verts[k].v.ob[0] - x) / CELL, v = (verts[k].v.ob[2] - z) / CELL;
+                    verts[k].v.tc[0] = lround(v * 1024);
+                    verts[k].v.tc[1] = lround(river_offset(wx + u, wz + v) * 1024);
                 }
             }
             if (solid) {
@@ -658,7 +751,7 @@ static void build_features(const struct TerrainVertex *const *points) {
             struct Climate c = points[k]->climate;
             struct GroundCell *cell =
                 &ground[((wz % SIDE + SIDE) % SIDE) * SIDE + (wx % SIDE + SIDE) % SIDE];
-            water = water_cell(water, &waterVertices[(z * SIDE + x) * 8], lx, lz, h, level, c.liquid,
+            water = water_cell(water, &waterVertices[(z * SIDE + x) * 14], lx, lz, h, level, c.liquid,
                                cell->lid);
             bool wet = h[0] < level[0];
             int site = (z / 4) * (SIDE / 4) + x / 4;
@@ -986,7 +1079,8 @@ static void populate(int shiftX, int shiftZ) {
 enum { EDGE_STEPS = HOME * 8, RIM_POINTS = 4 * EDGE_STEPS, RIM_ROWS = 9 };
 static Vec3s rim[RIM_POINTS][RIM_ROWS + 1];
 static Vtx rimVertices[RIM_POINTS * RIM_ROWS * 4];
-static Gfx rimList[RIM_POINTS * RIM_ROWS * 2 + 32];
+static Gfx rimList[RIM_POINTS * RIM_ROWS * 2 + 64];
+static Vtx springBed[6], springBanks[8];
 
 static bool stock_floor(float x, float z, float *height) {
     struct Surface *floor = NULL;
@@ -1023,7 +1117,58 @@ static void prepare_home_collision(void) {
         }
 }
 
+// These green hill faces extend beyond the stock collision mesh. Sample the
+// visible triangles themselves before fitting the walkable perimeter behind them.
+static double authored_skin_height(const Gfx *list, const Vtx *v, double x, double z, double margin) {
+    double highest = -11000;
+    for (const Gfx *cmd = list;; cmd++) {
+        u8 op = cmd->words.w0 >> 24;
+        if (op == (u8) G_ENDDL)
+            return highest;
+        if (op == (u8) G_VTX)
+            v = (const Vtx *) cmd->words.w1;
+        if (!v)
+            continue;
+        u32 faces[2];
+        int count = 0, stride = 2;
+        if (op == (u8) G_TRI1) {
+#ifdef F3DEX_GBI_2
+            faces[count++] = cmd->words.w0;
+#else
+            faces[count++] = cmd->words.w1;
+#if !defined(F3DEX_GBI) && !defined(F3DLP_GBI)
+            stride = 10;
+#endif
+#endif
+        }
+#ifdef G_TRI2
+        if (op == (u8) G_TRI2) {
+            faces[count++] = cmd->words.w0;
+            faces[count++] = cmd->words.w1;
+        }
+#endif
+        for (int t = 0; t < count; t++) {
+            const float *a = v[((faces[t] >> 16) & 255) / stride].v.ob;
+            const float *b = v[((faces[t] >> 8) & 255) / stride].v.ob;
+            const float *c = v[(faces[t] & 255) / stride].v.ob;
+            double bx = b[0] - a[0], bz = b[2] - a[2], cx = c[0] - a[0], cz = c[2] - a[2];
+            double det = bx * cz - bz * cx;
+            if (fabs(det) < 1)
+                continue;
+            double u = ((x - a[0]) * cz - (z - a[2]) * cx) / det,
+                   w = (bx * (z - a[2]) - bz * (x - a[0])) / det;
+            if (u >= -margin && w >= -margin && u + w <= 1 + margin)
+                highest = fmax(highest, a[1] + u * (b[1] - a[1]) + w * (c[1] - a[1]));
+        }
+    }
+}
 static void build_home_rim(void) {
+    Vtx waterfall[16];
+    for (int i = 0; i < 16; i++) {
+        const s16 *point = &castle_grounds_movtex_tris_waterfall[1 + 5 * i];
+        for (int axis = 0; axis < 3; axis++)
+            waterfall[i].v.ob[axis] = point[axis];
+    }
     for (int i = 0; i < RIM_POINTS; i++) {
         int along = (i % EDGE_STEPS) * CELL / 4 - HOME * CELL, side = i / EDGE_STEPS;
         int edgeX = side == 0 ? along : side == 1 ? HOME * CELL : side == 2 ? -along : -HOME * CELL;
@@ -1079,9 +1224,31 @@ static void build_home_rim(void) {
             y = lerp(y, fmin(y, 2890 + .07 * upstream), channel);
             // Individual rays can hit a tower or an upper lawn on either side of the
             // garden. Bound the actual mesh vertices across the whole rear footprint.
-            double garden = smooth((-rim[i][j][2] - 4700.) / 1600)
-                            * smooth((5700. - abs(rim[i][j][0])) / 1250);
-            y = lerp(y, fmin(y, COURT_Y - 295), garden * (1 - smooth((t - .65) / .35)));
+            double garden =
+                smooth((-rim[i][j][2] - 4700.) / 1600) * smooth((5700. - abs(rim[i][j][0])) / 1250);
+            double bankY = garden_bank(rim[i][j][0] / (double) CELL, rim[i][j][2] / (double) CELL, y);
+            // The last ring already uses the rounded wilderness height at the seam.
+            if (j < RIM_ROWS)
+                y = lerp(y, fmin(y, bankY), garden);
+            // Tuck the new ground under the authored silhouette throughout the
+            // overlap, including sharp bends between neighboring radial samples.
+            float originalY;
+            if (approach < .02 && j < 3 && stock_floor(ux * r, uz * r, &originalY))
+                y = fmin(y, originalY - 45);
+            if (j < RIM_ROWS && approach < .02) {
+                double cover =
+                    authored_skin_height(castle_grounds_seg7_dl_07009330, NULL, ux * r, uz * r, 0);
+                if (cover > -10000)
+                    y = fmin(y, cover - 32);
+                if (j == 1)
+                    y -= 20;
+            }
+            if (ux * r < -4250 && uz * r < -4510) {
+                double sheet =
+                    authored_skin_height(castle_grounds_dl_waterfall, waterfall, ux * r, uz * r, .15);
+                if (sheet > -10000)
+                    y = fmin(y, sheet - 32);
+            }
             rim[i][j][1] = lround(y);
         }
     }
@@ -1122,6 +1289,52 @@ static void build_home_rim(void) {
             gSPVertex(dl++, &rimVertices[base], 4, 0);
             gSP2Triangles(dl++, 0, 1, 2, 0, 1, 3, 2, 0);
         }
+    // Use the actual moving-water vertices for the bed, including the bend
+    // across the lip. Both sides feather back into the sampled grassy bank.
+    const int springIndices[] = { 3, 7, 14, 15 };
+    Vec3s bed[4];
+    for (int k = 0; k < 4; k++) {
+        const s16 *point = &castle_grounds_movtex_tris_waterfall[1 + 5 * springIndices[k]];
+        vec3s_set(bed[k], point[0], point[1] - 6, point[2]);
+    }
+    gDPLoadTextureBlock(dl++, mountain_09004000, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0, G_TX_WRAP,
+                        G_TX_WRAP, 5, 5, G_TX_NOLOD, G_TX_NOLOD);
+    for (int side = 0; side < 2; side++) {
+        int outer = side * 2;
+        Vec3s *p[3] = { &bed[side], &bed[side + 1], &bed[3] };
+        for (int k = 0; k < 3; k++) {
+            s16 *v = *p[k];
+            make_vertex(springBed, 3 * side + k, v[0], v[1], v[2], v[0] * 2, v[2] * 2, 162, 163, 159,
+                        255);
+        }
+        smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, *p[0], *p[2], *p[1]);
+        gSPVertex(dl++, &springBed[side * 3], 3, 0);
+        gSP1Triangle(dl++, 0, 2, 1, 0);
+        Vec3s bank[4];
+        for (int k = 0; k < 4; k++) {
+            vec3s_copy(bank[k], bed[(k & 1) ? 3 : outer]);
+            if (k >= 2) {
+                int sign = side ? -1 : 1;
+                bank[k][0] += sign * 136;
+                bank[k][2] -= sign * 120;
+                bank[k][1] = lround(find_floor_height(bank[k][0], 10000, bank[k][2])) - 12;
+            }
+            make_vertex(springBanks, side * 4 + k, bank[k][0], bank[k][1], bank[k][2], bank[k][0] * 2,
+                        bank[k][2] * 2, 170, 173, 164, 255);
+        }
+        int a = side ? 1 : 2, b = 3 - a;
+        // Pick the upward winding from this bank's projected triangle.
+        if ((bank[a][2] - bank[0][2]) * (bank[b][0] - bank[0][0])
+            < (bank[a][0] - bank[0][0]) * (bank[b][2] - bank[0][2])) {
+            int tmp = a;
+            a = b;
+            b = tmp;
+        }
+        smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, bank[0], bank[a], bank[b]);
+        smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, bank[b], bank[a], bank[3]);
+        gSPVertex(dl++, &springBanks[side * 4], 4, 0);
+        gSP2Triangles(dl++, 0, a, b, 0, b, a, 3, 0);
+    }
     gSPTexture(dl++, 0xffff, 0xffff, 0, G_TX_RENDERTILE, G_OFF);
     gSPSetGeometryMode(dl++, G_LIGHTING | G_CULL_BACK);
     gDPSetCombineMode(dl++, G_CC_SHADE, G_CC_SHADE);
@@ -1132,8 +1345,15 @@ static void build_home_rim(void) {
 static Vec3s foundation[128][2];
 static int foundationCount;
 static Vtx foundationVertices[128 * 4];
+// Trace the native curtain wall from one end at the castle to the other.
+static const s16 courtWall[][2] = { { -2559, 512 },   { -2559, 717 },   { -3071, 717 },  { -3583, 205 },
+                                    { -3583, -3583 }, { -1330, -3583 }, { -972, -3839 }, { 973, -3839 },
+                                    { 1331, -3583 },  { 3584, -3583 },  { 3584, 205 },   { 3072, 717 },
+                                    { 2560, 717 },    { 2560, 512 } };
+enum { WALL_POINTS = sizeof(courtWall) / sizeof(courtWall[0]) };
+static Vtx outerWall[WALL_POINTS * 4], wallCap[WALL_POINTS * 4];
 static Vtx towerVertices[2][8][5];
-static Gfx courtPathList[160 + 2 * 128];
+static Gfx courtPathList[200 + 2 * 128 + 4 * WALL_POINTS];
 static s16 courtWater[1 + 6 * 20];
 static s16 courtSigns[4 * 5 + 1];
 
@@ -1204,10 +1424,56 @@ static void build_court_paths(void) {
         gSPVertex(dl++, &foundationVertices[4 * i], 4, 0);
         gSP2Triangles(dl++, 0, 1, 2, 0, 1, 3, 2, 0);
     }
+    Vec3s inner[WALL_POINTS], outer[WALL_POINTS];
+    for (int i = 0; i < WALL_POINTS; i++) {
+        int prev = i ? i - 1 : 0, next = i + 1 < WALL_POINTS ? i + 1 : i;
+        double ax = courtWall[i][1] - courtWall[prev][1], az = courtWall[prev][0] - courtWall[i][0];
+        double bx = courtWall[next][1] - courtWall[i][1], bz = courtWall[i][0] - courtWall[next][0];
+        double a = fmax(1, hypot(ax, az)), b = fmax(1, hypot(bx, bz));
+        ax /= a;
+        az /= a;
+        bx /= b;
+        bz /= b;
+        double miter = 144 / (1 + ax * bx + az * bz);
+        vec3s_set(inner[i], courtWall[i][0], COURT_Y + 827, COURT_Z + courtWall[i][1]);
+        vec3s_set(outer[i], inner[i][0] + lround((ax + bx) * miter), inner[i][1],
+                  inner[i][2] + lround((az + bz) * miter));
+    }
+    for (int cap = 0; cap <= 1; cap++) {
+        if (cap) {
+            gDPLoadTextureBlock(dl++, outside_0900A000, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
+                                G_TX_WRAP, G_TX_WRAP, 5, 5, G_TX_NOLOD, G_TX_NOLOD);
+        } else {
+            gDPLoadTextureBlock(dl++, outside_09006800, G_IM_FMT_RGBA, G_IM_SIZ_16b, 64, 32, 0,
+                                G_TX_WRAP, G_TX_WRAP, 6, 5, G_TX_NOLOD, G_TX_NOLOD);
+        }
+        int u = 0;
+        for (int i = 0; i < WALL_POINTS - 1; i++) {
+            Vec3s p[4];
+            int span = lround(hypot(outer[i + 1][0] - outer[i][0], outer[i + 1][2] - outer[i][2]) * 3);
+            Vtx *v = (cap ? wallCap : outerWall) + 4 * i;
+            for (int k = 0; k < 4; k++) {
+                int n = i + (k & 1);
+                vec3s_copy(p[k], cap && k >= 2 ? inner[n] : outer[n]);
+                if (!cap && k >= 2)
+                    p[k][1] = COURT_Y - 950;
+                make_vertex(v, k, p[k][0], p[k][1], p[k][2], u + (k & 1) * span,
+                            (k >> 1) * (cap ? 432 : 5331), cap ? 225 : 189, cap ? 222 : 181,
+                            cap ? 210 : 172, 255);
+            }
+            u = (u + span) & 2047;
+            // The perimeter winds with the garden to its left.
+            int a = cap ? 2 : 1, b = 3 - a;
+            smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, p[0], p[a], p[b]);
+            smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, p[b], p[a], p[3]);
+            gSPVertex(dl++, v, 4, 0);
+            gSP2Triangles(dl++, 0, 2, 1, 0, 1, 2, 3, 0);
+        }
+    }
     // The enclosed original set has only the inward-facing tower panels.
     // Fit complete octagonal masonry and roof caps around their footprint.
-    static const s16 ring[8][2] = { { -215, -532 }, { 215, -532 }, { 532, -215 }, { 532, 215 },
-                                    { 215, 532 },   { -215, 532 }, { -532, 215 }, { -532, -215 } };
+    static const s16 ring[8][2] = { { -231,-557 }, { 231,-557 }, { 557,-231 }, { 557,231 },
+                                    { 231,557 }, { -231,557 }, { -557,231 }, { -557,-231 } };
     for (int roof = 0; roof <= 1; roof++) {
         if (roof) {
             gDPLoadTextureBlock(dl++, outside_09007800, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
@@ -1225,7 +1491,7 @@ static void build_court_paths(void) {
                     int n = (e + (k & 1)) % 8;
                     p[k][0] = cx + (k == 4 ? 0 : ring[n][0]);
                     p[k][2] = cz + (k == 4 ? 0 : ring[n][1]);
-                    p[k][1] = COURT_Y + (k == 4 ? 2450 : k >= 2 ? 2052 : -1350);
+                    p[k][1] = COURT_Y + (k == 4 ? 2475 : k >= 2 ? 2072 : -1350);
                     make_vertex(v, k, p[k][0], p[k][1], p[k][2], k == 4 ? 512 : (k & 1) * 1024,
                                 k == 4  ? -1024
                                 : k < 2 ? 8192
@@ -1266,6 +1532,7 @@ void landscape_load(s32 area) {
     if (gCurrLevelNum != LEVEL_CASTLE_GROUNDS || area != 1)
         return;
     originX = originZ = centerX = centerZ = 0;
+    memset(fallCache, 0, sizeof(fallCache));
     memset(climateCache, 0, sizeof(climateCache));
     memset(vertexCache, 0, sizeof(vertexCache));
     memset(ground, 0, sizeof(ground));

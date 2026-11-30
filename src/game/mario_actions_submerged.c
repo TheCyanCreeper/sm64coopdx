@@ -1,3 +1,4 @@
+#include "landscape.h"
 #include <PR/ultratypes.h>
 
 #include "sm64.h"
@@ -141,9 +142,11 @@ void apply_water_current(struct MarioState *m, VEC_OUT Vec3f step) {
     s32 i;
     f32 whirlpoolRadius = 2000.0f;
 
-    if (m->floor && m->floor->type == SURFACE_FLOWING_WATER) {
-        s16 currentAngle = m->floor->force << 8;
-        f32 currentSpeed = sWaterCurrentSpeeds[m->floor->force >> 8];
+    int force = m->floor && m->floor->type == SURFACE_FLOWING_WATER
+                ? m->floor->force : landscape_current_force(m->pos[0], m->pos[2]);
+    if (force >= 0) {
+        s16 currentAngle = (force & 255) << 8;
+        f32 currentSpeed = sWaterCurrentSpeeds[force >> 8];
 
         step[0] += currentSpeed * sins(currentAngle);
         step[2] += currentSpeed * coss(currentAngle);
