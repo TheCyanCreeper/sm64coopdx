@@ -36,4 +36,3 @@ const char *landscape_biome_name(void);
 void landscape_wildlife_loop(void);
 
 #define LANDSCAPE_WILDLIFE 0x4c530000
-Gfx *geo_landscape_view_offset(s32 context, struct GraphNode *node, Mat4 matrix);

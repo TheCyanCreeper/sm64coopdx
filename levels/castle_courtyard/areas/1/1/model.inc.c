@@ -442,31 +442,9 @@ static const Gfx castle_courtyard_seg7_dl_070041A0[] = {
 
 // 0x070041D8 - 0x07004370
 static const Gfx castle_courtyard_seg7_dl_070041D8[] = {
-#ifdef ENHANCE_LEVEL_TEXTURES
-    gsDPSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, castle_courtyard_seg7_texture_07000000),
-#else
-    gsDPSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, outside_09004800),
-#endif
-    gsDPLoadSync(),
-    gsDPLoadBlock(G_TX_LOADTILE, 0, 0, 32 * 64 - 1, CALC_DXT(32, G_IM_SIZ_16b_BYTES)),
-    gsSPVertex(castle_courtyard_seg7_vertex_070021C0, 14, 0),
-    gsSP2Triangles( 0,  1,  2, 0x0,  1,  3,  2, 0x0),
-    gsSP2Triangles( 1,  4,  3, 0x0,  4,  5,  3, 0x0),
-    gsSP2Triangles( 5,  6,  3, 0x0,  7,  6,  5, 0x0),
-    gsSP2Triangles( 7,  5,  8, 0x0,  7,  9, 10, 0x0),
-    gsSP2Triangles( 7,  8,  9, 0x0,  9, 11, 10, 0x0),
-    gsSP2Triangles(11, 12, 10, 0x0, 12, 13, 10, 0x0),
-    gsSPVertex(castle_courtyard_seg7_vertex_070022A0, 14, 0),
-    gsSP2Triangles( 0,  1,  2, 0x0,  3,  4,  5, 0x0),
-    gsSP2Triangles( 4,  6,  5, 0x0,  4,  7,  6, 0x0),
-    gsSP2Triangles( 8,  9,  2, 0x0,  8, 10,  9, 0x0),
-    gsSP2Triangles( 8, 11, 10, 0x0,  9, 12,  2, 0x0),
-    gsSP2Triangles(12,  0,  2, 0x0, 13,  1,  0, 0x0),
-#ifdef ENHANCE_LEVEL_TEXTURES
     gsDPSetTextureImage(G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, outside_09004800),
     gsDPLoadSync(),
     gsDPLoadBlock(G_TX_LOADTILE, 0, 0, 32 * 64 - 1, CALC_DXT(32, G_IM_SIZ_16b_BYTES)),
-#endif
     gsSPVertex(castle_courtyard_seg7_vertex_07002380, 15, 0),
     gsSP2Triangles( 0,  1,  2, 0x0,  1,  3,  2, 0x0),
     gsSP2Triangles( 4,  5,  6, 0x0,  7,  8,  6, 0x0),
@@ -639,5 +617,39 @@ const Gfx castle_courtyard_seg7_dl_070048B8[] = {
     gsDPSetCombineMode(G_CC_SHADE, G_CC_SHADE),
     gsSPDisplayList(castle_courtyard_seg7_dl_07004868),
     gsSPSetGeometryMode(G_LIGHTING | G_CULL_BACK),
+    gsSPEndDisplayList(),
+};
+
+
+// The enclosed courtyard uses painted hills outside its walls. The castle
+// grounds already supply a three-dimensional landscape in that space.
+const Gfx castle_courtyard_painted_hills[] = {
+    gsDPPipeSync(),
+    gsSPClearGeometryMode(G_LIGHTING | G_CULL_BACK),
+    gsDPSetCombineMode(G_CC_MODULATERGB, G_CC_MODULATERGB),
+    gsSPTexture(0xffff, 0xffff, 0, G_TX_RENDERTILE, G_ON),
+#ifdef ENHANCE_LEVEL_TEXTURES
+    gsDPLoadTextureBlock(castle_courtyard_seg7_texture_07000000, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 64,
+                         0, G_TX_CLAMP, G_TX_WRAP, 5, 6, G_TX_NOLOD, G_TX_NOLOD),
+#else
+    gsDPLoadTextureBlock(outside_09004800, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 64,
+                         0, G_TX_CLAMP, G_TX_WRAP, 5, 6, G_TX_NOLOD, G_TX_NOLOD),
+#endif
+    gsSPVertex(castle_courtyard_seg7_vertex_070021C0, 14, 0),
+    gsSP2Triangles( 0,  1,  2, 0x0,  1,  3,  2, 0x0),
+    gsSP2Triangles( 1,  4,  3, 0x0,  4,  5,  3, 0x0),
+    gsSP2Triangles( 5,  6,  3, 0x0,  7,  6,  5, 0x0),
+    gsSP2Triangles( 7,  5,  8, 0x0,  7,  9, 10, 0x0),
+    gsSP2Triangles( 7,  8,  9, 0x0,  9, 11, 10, 0x0),
+    gsSP2Triangles(11, 12, 10, 0x0, 12, 13, 10, 0x0),
+    gsSPVertex(castle_courtyard_seg7_vertex_070022A0, 14, 0),
+    gsSP2Triangles( 0,  1,  2, 0x0,  3,  4,  5, 0x0),
+    gsSP2Triangles( 4,  6,  5, 0x0,  4,  7,  6, 0x0),
+    gsSP2Triangles( 8,  9,  2, 0x0,  8, 10,  9, 0x0),
+    gsSP2Triangles( 8, 11, 10, 0x0,  9, 12,  2, 0x0),
+    gsSP2Triangles(12,  0,  2, 0x0, 13,  1,  0, 0x0),
+    gsSPTexture(0xffff, 0xffff, 0, G_TX_RENDERTILE, G_OFF),
+    gsSPSetGeometryMode(G_LIGHTING | G_CULL_BACK),
+    gsDPSetCombineMode(G_CC_SHADE, G_CC_SHADE),
     gsSPEndDisplayList(),
 };

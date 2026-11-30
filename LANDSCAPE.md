@@ -1,6 +1,6 @@
 # Castle Grounds expedition
 
-Peach's Castle and its original grounds occupy a fixed patch of the endless landscape. Climb the grassy banks around the lawn and walk over the crest into the wilderness. A continuous grass mesh joins the original perimeter to the streaming ground in the same area. The rear courtyard shares the grounds. Follow either stone causeway over its east or west wall, or take the rear hall door from inside the castle. The courtyard fountain, trees, signs, and Big Booï¿½s Haunt entrance occupy the garden behind the main roof.
+Peach's Castle and its original grounds occupy a fixed patch of the endless landscape. Climb the grassy banks around the lawn and walk over the crest into the wilderness. A continuous grass mesh joins the original perimeter to the streaming ground in the same area. The rear courtyard shares the grounds. Enter the walled garden through the rear hall door inside the castle. Grassy banks wrap around the outside walls. The courtyard fountain, trees, signs, and Big Booï¿½s Haunt entrance occupy the garden behind the main roof.
 
 Beyond the home meadow, temperature varies over roughly 41,000-unit intervals and grove density over 24,600-unit intervals. Terrain height, textures and vegetation blend between regions. Broad landings and ridges use a slope profile sampled from the castle lawn. Steeper wilderness faces show the original outdoor rock texture. The seed fixes the locations of outcrops, groves and encounters.
 
@@ -11,8 +11,8 @@ Beyond the home meadow, temperature varies over roughly 41,000-unit intervals an
 | Forest | Dark grass, dense mixed trees, butterflies and circling owls | Woodland encounters |
 | Dunes and desert oases | Wind-shaped sand ridges, stone outcrops and palm groves around desert pools | Fly Guys |
 | Snow ridges | Snowy pines, stone outcrops, freezing water and walkable ice | Spindrifts |
-| Mountain | Rock ridgelines, sparse pines, narrow river valleys and alpine basins | Spindrifts on high peaks, local biome enemies below |
-| Volcano | Scorched foothills rise to a rocky crater with a burning lava lake | Lava hazard |
+| Mountain | Tall Tall Mountain cliff faces, sparse pines, cascading rivers and alpine basins | Spindrifts on high peaks, local biome enemies below |
+| Volcano | Scorched foothills rise along conical flanks to a summit crater with a burning lava lake | Lava hazard |
 
 Rivers follow winding valleys. Larger basins form in wetter regions. Water surfaces meet the carved terrain and Mario can swim in deeper sections. Cold open water drains health. Frozen stretches support Mario on slippery ice. Submerged rocks and plants break up the beds, with fish in deeper water, clams in temperate pools and occasional Skeeters on lakes or ponds. Boulders are static pieces of textured collision geometry. Generated banks allow uphill walking to 42 degrees before the usual steep-slope check takes over.
 

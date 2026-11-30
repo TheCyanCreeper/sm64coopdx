@@ -52,6 +52,7 @@ Movtex castle_grounds_movtex_tris_waterfall[] = {
     MOV_TEX_TRIS(-7201, 1083, -5071, 2, 9),
     MOV_TEX_TRIS(-7578, 2042, -5766, 4, 9),
     MOV_TEX_TRIS(-8132, 2961, -6761, 6, 9),
+    MOV_TEX_TRIS(-8395, 3075, -8060, 9, 3),
 };
 
 // 0x07010F30 - 0x07010FC0
@@ -65,5 +66,6 @@ const Gfx castle_grounds_dl_waterfall[] = {
     gsSP2Triangles( 8, 12, 11, 0x0,  9, 10, 13, 0x0),
     gsSP2Triangles( 9, 13, 12, 0x0, 10,  7, 14, 0x0),
     gsSP1Triangle(10, 14, 13, 0x0),
+    gsSP2Triangles(3, 15, 7, 0x0, 7, 15, 14, 0x0),
     gsSPEndDisplayList(),
 };

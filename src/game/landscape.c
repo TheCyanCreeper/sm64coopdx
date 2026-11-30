@@ -40,8 +40,9 @@ void landscape_relative_position(Vec3f pos, const s64 origin[2]) {
     }
 }
 
-static Vtx vertices[4][PATCHES * 4];
-static Gfx lists[4][PATCHES * 3 + 32];
+enum { TERRAIN_PASSES = 5 };
+static Vtx vertices[TERRAIN_PASSES][PATCHES * 4];
+static Gfx lists[TERRAIN_PASSES][PATCHES * 3 + 32];
 static s16 heights[ROW * ROW], waterHeights[ROW * ROW];
 enum { WATER_Y = 80, ROCK_SIDES = 6, ROCK_FACES = ROCK_SIDES * 3 };
 // The original collision, warp nodes, moat and castle actors stay resident.
@@ -156,6 +157,13 @@ static struct Climate generate_climate(s64 x, s64 z) {
     c.sand *= 1 - snowline;
     c.waterY = WATER_Y + uplift;
     c.height += uplift;
+    // Mountain streams descend from hanging valleys over a bedrock step into the river below.
+    // Raise both bed and water so the clipped surface and swimming queries follow the same drop.
+    double reach = fabs(remainder(z + 5 * noise(x, z, 40, 581), 38));
+    double shelf = smooth((10 - reach) / 1.05) * smooth((width + 8 - riverDist) / 6);
+    double head = 1640 * mountain * (1 - smooth(ice / .55)) * shelf * (1 - basin);
+    c.height += head;
+    c.waterY += head;
     c.basin = basin;
     c.forest = (1 - c.ice) * (1 - c.sand) * (1 - mountain) * smooth((noise(x, z, 39, 684) - .48) / .23)
                * outskirts;
@@ -179,19 +187,26 @@ static struct Climate generate_climate(s64 x, s64 z) {
     double radius = hypot(dx, dz * .93) + 1.3 * (noise(x, z, 6, 211) - .5);
     if ((vx || vz) && (vent % 4) != 0 && radius < 26) {
         c.volcanic = smooth((26 - radius) / 9);
-        double cone = 550 + 3650 * smooth((21 - radius) / 16) - 3100 * smooth((5.8 - radius) / 3.4);
+        double flank = fmax(0, fmin(1, (24 - radius) / 20));
+        double rim = 520 + 5480 * pow(flank, 1.25);
+        double gully = .5 + .5 * cos(9 * atan2(dz, dx) + 2.5 * noise(x, z, 7, 724));
+        double cone = lerp(3490, rim, smooth((radius - 2.8) / 1.6))
+                      - 410 * gully * smooth((radius - 4.5) / 4) * smooth((23 - radius) / 5);
         c.height = lerp(c.height, cone + 150 * (noise(x, z, 4, 550) - .5), c.volcanic);
         c.sand *= 1 - c.volcanic;
         c.ice *= 1 - c.volcanic;
         c.forest *= 1 - c.volcanic;
         c.oasis *= 1 - c.volcanic;
         if (c.volcanic > .5) {
-            c.waterY = radius < 5 ? 1590 : -10000;
+            c.waterY = radius < 5 ? 3960 : -10000;
             c.liquid = radius < 5 ? MAGMA : FRESH;
         }
     }
-    double pad = smooth((10 - fabs((double) x)) / 3) * smooth((-z - 14.) / 2) * smooth((29. + z) / 4);
-    c.height = lerp(c.height, COURT_Y - 232, pad);
+    // Follow the garden footprint with a gently crowned bank outside its masonry.
+    double gardenDistance = hypot(fmax(0, fabs((double) x) - 8),
+                                  fmax(0, fabs(z + 19.5) - 4.5));
+    double pad = 1 - smooth(gardenDistance / 5);
+    c.height = lerp(c.height, COURT_Y - 270 + 38 * smooth(gardenDistance / 2), pad);
     return c;
 }
 // World-coordinate tags survive origin shifts and distinguish wrapped slots on teleports.
@@ -278,21 +293,25 @@ const char *landscape_biome_name(void) {
         return "Woodland";
     return "Meadow";
 }
-static int paint_vertex(Vtx *v, Vec3s pos, int u, int t, int pass, const struct TerrainVertex *point) {
+static int paint_vertex(Vtx *v, float x, float y, float z, int u, int t, int pass, const struct TerrainVertex *point) {
     struct Climate c = point->climate;
-    double soot = 1 - .62 * c.volcanic;
-    int alpha = pass == 3   ? fmax(point->stone, 255 * c.volcanic)
-                : pass == 2 ? 255 * (1 - c.ice - c.sand * (1 - c.oasis))
-                : pass == 1 ? 255 * smooth(c.ice * 8)
+    double soot = 1 - .48 * c.volcanic;
+    double dunes = smooth(c.sand / .5);
+    double stone = fmax(point->stone * (1 - dunes), 255 * c.volcanic);
+    double alpine = smooth(c.mountain / .65) * (1 - c.volcanic);
+    int alpha = pass == 4 ? stone * alpine
+                : pass == 3 ? stone
+                : pass == 2 ? 255 * dunes * (1 - c.oasis)
+                : pass == 1 ? 255 * c.ice
                             : 255;
-    double woods = pass == 2 ? fmax(c.woods, c.forest) : 0;
-    make_vertex(v, 0, pos[0], pos[1], pos[2], u, t, (255 - 87 * woods) * point->shade * soot,
-                (255 - 47 * woods - 20 * c.forest) * point->shade * soot,
-                (255 - 65 * woods - 25 * c.forest) * point->shade * soot, alpha);
+    double woods = pass == 0 ? fmax(c.woods, c.forest) : 0;
+    make_vertex(v, 0, x, y, z, u, t, (255 - 87 * woods) * point->shade * soot,
+                (255 - 47 * woods - 20 * c.forest - 58 * c.volcanic) * point->shade * soot,
+                (255 - 65 * woods - 25 * c.forest - 85 * c.volcanic) * point->shade * soot, alpha);
     return alpha;
 }
 static const u8 *terrain_texture(int pass) {
-    const u8 *textures[] = { outside_09008000, snow_09008800, outside_09003800, generic_09003000 };
+    const u8 *textures[] = { outside_09003800, snow_09008800, outside_09008000, generic_09003000, mountain_09004000 };
     return textures[pass];
 }
 // Distant terrain follows Mario. Its inner edge shares the active grid's vertices and UVs.
@@ -302,9 +321,9 @@ enum {
     BACK_SIDE = BACK_RADIUS * 2 / TILE,
     BACK_COUNT = BACK_SIDE * BACK_SIDE
 };
-static Vtx backVertices[4][BACK_COUNT][40];
-static Gfx backTiles[4][BACK_COUNT][21], backList[4][BACK_COUNT + 32];
-static u8 backVisible[4][BACK_COUNT];
+static Vtx backVertices[TERRAIN_PASSES][BACK_COUNT][40];
+static Gfx backTiles[TERRAIN_PASSES][BACK_COUNT][21], backList[4][BACK_COUNT + 32];
+static u8 backVisible[TERRAIN_PASSES][BACK_COUNT];
 static Vtx backWaterVertices[BACK_COUNT][TILE * TILE * 8];
 static Gfx backWaterTiles[BACK_COUNT][TILE * TILE * 24 + 1], backWaterList[BACK_COUNT + 32];
 static bool backWet[BACK_COUNT];
@@ -315,7 +334,6 @@ static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], con
 static Gfx *feature_begin(Gfx *dl, const u8 *texture, bool clamp);
 static void feature_end(Gfx *dl);
 
-static s64 viewOriginX, viewOriginZ;
 static int viewRadius;
 struct BackTag {
     s64 x, z;
@@ -330,26 +348,16 @@ static int back_slot(s64 x, s64 z) {
     int i = (x / TILE) % BACK_SIDE, j = (z / TILE) % BACK_SIDE;
     return (i + BACK_SIDE) % BACK_SIDE + BACK_SIDE * ((j + BACK_SIDE) % BACK_SIDE);
 }
-Gfx *geo_landscape_view_offset(s32 context, struct GraphNode *node, UNUSED Mat4 m) {
-    if (context == GEO_CONTEXT_RENDER) {
-        struct GraphNodeTranslation *t = (struct GraphNodeTranslation *) node->next;
-        t->translation[0] = (viewOriginX - originX) * CELL;
-        t->translation[2] = (viewOriginZ - originZ) * CELL;
-    }
-    return NULL;
-}
 static void build_backdrop(void) {
     viewRadius = view_tiles();
-    if (llabs(centerX - viewOriginX) > 12)
-        viewOriginX = centerX;
-    if (llabs(centerZ - viewOriginZ) > 12)
-        viewOriginZ = centerZ;
+    // Near and far meshes use the same origin. Interpolated frames can never move
+    // an old translation matrix across newly recentered geometry.
     for (int tz = -viewRadius; tz < viewRadius; tz++)
         for (int tx = -viewRadius; tx < viewRadius; tx++) {
             s64 x = centerX + tx * TILE, z = centerZ + tz * TILE;
             if (x >= -HOME && x < HOME && z >= -HOME && z < HOME)
                 continue;
-            int tile = back_slot(x, z), lx = x - viewOriginX, lz = z - viewOriginZ;
+            int tile = back_slot(x, z), lx = x - originX, lz = z - originZ;
             struct BackTag *tag = &backTag[tile];
             if (tag->valid && tag->x == x && tag->z == z && tag->lx == lx && tag->lz == lz)
                 continue;
@@ -373,16 +381,16 @@ static void build_backdrop(void) {
                 }
             backWet[tile] = water != backWaterTiles[tile];
             gSPEndDisplayList(water++);
-            for (int pass = 0; pass < 4; pass++) {
+            for (int pass = 0; pass < TERRAIN_PASSES; pass++) {
                 Gfx *dl = backTiles[pass][tile];
                 int visible = 0;
                 for (int row = 0; row < TILE; row++) {
                     for (int k = 0; k < 10; k++) {
                         int dx = k / 2, dz = row + (k & 1);
                         const struct TerrainVertex *p = grid[dz][dx];
-                        Vec3s pos = { (lx + dx) * CELL, lround(p->climate.height), (lz + dz) * CELL };
-                        visible |= paint_vertex(&backVertices[pass][tile][row * 10 + k], pos, dx * 2048,
-                                                dz * 2048, pass, p);
+                        visible |= paint_vertex(&backVertices[pass][tile][row * 10 + k],
+                                                (lx + dx) * CELL, lround(p->climate.height), (lz + dz) * CELL,
+                                                dx * 2048, dz * 2048, pass, p);
                     }
                     gSPVertex(dl++, &backVertices[pass][tile][row * 10], 10, 0);
                     for (int k = 0; k < 8; k += 2)
@@ -397,7 +405,7 @@ static void select_backdrop(void) {
     build_backdrop();
     Gfx *water = feature_begin(backWaterList, texture_waterbox_water, false);
     backWaterScroll = water++;
-    for (int pass = 0; pass < 4; pass++) {
+    for (int pass = 0; pass < TERRAIN_PASSES; pass++) {
         Gfx *dl = backList[pass];
         gDPPipeSync(dl++);
         gSPClearGeometryMode(dl++, G_LIGHTING | G_CULL_BACK);
@@ -431,7 +439,7 @@ Gfx *geo_landscape_backdrop(s32 context, struct GraphNode *node, UNUSED Mat4 mat
     if (context != GEO_CONTEXT_RENDER)
         return NULL;
     int pass = ((struct GraphNodeGenerated *) node)->parameter;
-    if (pass == 4) {
+    if (pass == TERRAIN_PASSES) {
         node->flags = (node->flags & 255) | (LAYER_TRANSPARENT_INTER << 8);
         if (backWaterScroll) {
             int scroll = gGlobalTimer & 127;
@@ -533,6 +541,17 @@ static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], con
             }
         }
         if (count >= 3) {
+            if (!solid && fabs(level[2] - level[0]) > 200) {
+                // Tall Tall Mountain maps the moving water along the fall line.
+                for (int k = 0; k < count; k++) {
+                    verts[k].v.tc[1] = (s16) ((verts[k].v.ob[0] - x) * 2);
+                    verts[k].v.tc[0] = (s16) (verts[k].v.ob[1] * 2);
+                    verts[k].v.cn[0] = 225;
+                    verts[k].v.cn[1] = 242;
+                    verts[k].v.cn[2] = 255;
+                    verts[k].v.cn[3] = 205;
+                }
+            }
             if (solid) {
                 for (int k = 0; k < count; k++) {
                     verts[k].v.cn[0] = liquid == MAGMA ? 255 : 195;
@@ -654,7 +673,7 @@ static void build_features(const struct TerrainVertex *const *points) {
                                   : c.ice > .5       ? snow_09002000
                                   : c.sand > .5      ? generic_09005000
                                   : c.forest > .48   ? generic_09009800
-                                  : c.mountain > .55 ? generic_09003000
+                                  : c.mountain > .55 ? mountain_09003800
                                                      : generic_09002000;
                 gDPLoadTextureBlock(rocks++, stone, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0, G_TX_WRAP,
                                     G_TX_WRAP, 5, 5, G_TX_NOLOD, G_TX_NOLOD);
@@ -726,8 +745,8 @@ static void build(void) {
             heights[k] = lround(points[k]->climate.height);
             waterHeights[k] = lround(points[k]->climate.waterY);
         }
-    Gfx *passes[4];
-    for (int pass = 0; pass < 4; pass++) {
+    Gfx *passes[TERRAIN_PASSES];
+    for (int pass = 0; pass < TERRAIN_PASSES; pass++) {
         Gfx *dl = lists[pass];
         gDPPipeSync(dl++);
         gSPClearGeometryMode(dl++, G_LIGHTING | G_CULL_BACK);
@@ -775,8 +794,8 @@ static void build(void) {
                     p[corner][0] = localX + dx * CELL;
                     p[corner][1] = heights[n];
                     p[corner][2] = localZ + dz * CELL;
-                    for (int pass = 0; pass < 4; pass++) {
-                        if (paint_vertex(&vertices[pass][cell * 4 + corner], p[corner], dx * 2048,
+                    for (int pass = 0; pass < TERRAIN_PASSES; pass++) {
+                        if (paint_vertex(&vertices[pass][cell * 4 + corner], p[corner][0], p[corner][1], p[corner][2], dx * 2048,
                                          dz * 2048, pass, points[n]))
                             g->visiblePasses |= 1 << pass;
                     }
@@ -787,7 +806,7 @@ static void build(void) {
                     if (g->tri[t])
                         g->tri[t]->flags |= LANDSCAPE_WILD_SLOPE;
             }
-            for (int pass = 0; pass < 4; pass++) {
+            for (int pass = 0; pass < TERRAIN_PASSES; pass++) {
                 if (!(g->visiblePasses & (1 << pass)))
                     continue;
                 Gfx *dl = passes[pass];
@@ -797,7 +816,7 @@ static void build(void) {
             }
         }
     }
-    for (int pass = 0; pass < 4; pass++) {
+    for (int pass = 0; pass < TERRAIN_PASSES; pass++) {
         Gfx *dl = passes[pass];
         gSPTexture(dl++, 0xffff, 0xffff, 0, G_TX_RENDERTILE, G_OFF);
         gSPSetGeometryMode(dl++, G_LIGHTING | G_CULL_BACK);
@@ -826,7 +845,8 @@ static void place(struct Site *s, int slot, int model, const BehaviorScript *bhv
     bool aquatic = bhv == bhvClamShell || bhv == bhvSeaweed || bhv == bhvSkeeter || bhv == bhvBlueFish;
     if ((aquatic ? climate.height > climate.waterY - 50 || climate.liquid == MAGMA
                  : climate.height < climate.waterY + 20)
-        || authored(x, z) || (llabs(x) < 14 && z >= -25 && z <= -14))
+        || authored(x, z) || (llabs(x) < 14 && z >= -25 && z <= -14)
+        || (x >= -18 && x <= -13 && z >= -17 && z <= -12))
         return;
     int lx = (x - originX) * CELL, lz = (z - originZ) * CELL;
     float y = !originX && !originZ && llabs(x) <= HOME && llabs(z) <= HOME
@@ -963,7 +983,7 @@ static void populate(int shiftX, int shiftZ) {
 // Join the irregular authored boundary to the first regular wilderness grid row.
 // Each radial strip starts just inside the original floor. Its far edge lies
 // exactly on the grid, including the interpolated heights between grid vertices.
-enum { EDGE_STEPS = HOME * 4, RIM_POINTS = 4 * EDGE_STEPS, RIM_ROWS = 4 };
+enum { EDGE_STEPS = HOME * 8, RIM_POINTS = 4 * EDGE_STEPS, RIM_ROWS = 9 };
 static Vec3s rim[RIM_POINTS][RIM_ROWS + 1];
 static Vtx rimVertices[RIM_POINTS * RIM_ROWS * 4];
 static Gfx rimList[RIM_POINTS * RIM_ROWS * 2 + 32];
@@ -1005,7 +1025,7 @@ static void prepare_home_collision(void) {
 
 static void build_home_rim(void) {
     for (int i = 0; i < RIM_POINTS; i++) {
-        int along = (i % EDGE_STEPS) * CELL / 2 - HOME * CELL, side = i / EDGE_STEPS;
+        int along = (i % EDGE_STEPS) * CELL / 4 - HOME * CELL, side = i / EDGE_STEPS;
         int edgeX = side == 0 ? along : side == 1 ? HOME * CELL : side == 2 ? -along : -HOME * CELL;
         int edgeZ = side == 0 ? -HOME * CELL : side == 1 ? along : side == 2 ? HOME * CELL : -along;
         float length = hypotf(edgeX, edgeZ), ux = edgeX / length, uz = edgeZ / length;
@@ -1030,7 +1050,7 @@ static void build_home_rim(void) {
         // The north ray hits the castle roof. Route the terrain below the
         // rear facade, at the garden foundation, instead of across the roof.
         if (edgeZ == -HOME * CELL) {
-            double rear = smooth((4550 - fabs(edge * ux)) / 850);
+            double rear = smooth((5050 - fabs(edge * ux)) / 1200);
             edgeY = lerp(edgeY, COURT_Y - 245, rear);
             innerY = lerp(innerY, COURT_Y - 245, rear);
         }
@@ -1044,7 +1064,25 @@ static void build_home_rim(void) {
             double r = j ? lerp(edge, length, t) : inner;
             rim[i][j][0] = lround(ux * r);
             rim[i][j][2] = lround(uz * r);
-            rim[i][j][1] = lround(j ? lerp(edgeY, farY, t) : innerY - 28);
+            double y = j ? lerp(edgeY, farY, smooth(t)) : innerY - 28;
+            // A rocky spring shelf feeds the three authored waterfall lip vertices.
+            float dx = rim[i][j][0] + 7603, dz = rim[i][j][2] + 7160;
+            double upstream = -.66 * dx - .75 * dz, across = .75 * dx - .66 * dz;
+            double shelf = smooth((upstream + 70) / 180) * smooth((1900 - upstream) / 500)
+                           * smooth((1250 - fabs(across)) / 420);
+            double bed = 2930 + .045 * upstream + 135 * smooth((fabs(across) - 220) / 410)
+                         + 105 * smooth((upstream - 840) / 380);
+            y = lerp(y, bed, shelf);
+            // Keep the bank below the lip from the last stock triangle through the spring.
+            double channel = smooth((upstream + 520) / 360) * smooth((1110 - upstream) / 220)
+                             * smooth((790 - fabs(across)) / 170);
+            y = lerp(y, fmin(y, 2890 + .07 * upstream), channel);
+            // Individual rays can hit a tower or an upper lawn on either side of the
+            // garden. Bound the actual mesh vertices across the whole rear footprint.
+            double garden = smooth((-rim[i][j][2] - 4700.) / 1600)
+                            * smooth((5700. - abs(rim[i][j][0])) / 1250);
+            y = lerp(y, fmin(y, COURT_Y - 295), garden * (1 - smooth((t - .65) / .35)));
+            rim[i][j][1] = lround(y);
         }
     }
     Gfx *dl = rimList;
@@ -1094,9 +1132,7 @@ static void build_home_rim(void) {
 static Vec3s foundation[128][2];
 static int foundationCount;
 static Vtx foundationVertices[128 * 4];
-static Vtx courtPathVertices[2 * 3 * 4];
 static Vtx towerVertices[2][8][5];
-static Vtx pathSides[2 * 3 * 2 * 4];
 static Gfx courtPathList[160 + 2 * 128];
 static s16 courtWater[1 + 6 * 20];
 static s16 courtSigns[4 * 5 + 1];
@@ -1167,42 +1203,6 @@ static void build_court_paths(void) {
         }
         gSPVertex(dl++, &foundationVertices[4 * i], 4, 0);
         gSP2Triangles(dl++, 0, 1, 2, 0, 1, 3, 2, 0);
-    }
-    for (int side = 0; side < 2; side++) {
-        int sign = side ? 1 : -1;
-        // End the bridge on grid vertices so both ends meet the actual floor.
-        int x[] = { 1792, 3392, 3776, 6656 };
-        for (int j = 0; j < 3; j++) {
-            Vec3s p[4];
-            int base = (side * 3 + j) * 4;
-            for (int k = 0; k < 4; k++) {
-                int n = j + (k >> 1), z = -10752 + 512 * (k & 1);
-                int wx = sign * x[n];
-                int y = n == 0   ? COURT_Y - 205
-                        : n == 3 ? lround(sample(wx / CELL, z / CELL).height) - 2
-                                 : COURT_Y + 838;
-                p[k][0] = wx;
-                p[k][1] = y;
-                p[k][2] = z;
-                make_vertex(courtPathVertices, base + k, wx, y, z, (k >> 1) * (x[j + 1] - x[j]) * 3,
-                            (k & 1) * 1536, 224, 224, 224, 255);
-            }
-            int a = side ? 1 : 2, b = 3 - a;
-            smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, p[0], p[a], p[b]);
-            smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, p[b], p[a], p[3]);
-            for (int edge = 0; edge < 2; edge++) {
-                int first = (base / 4 * 2 + edge) * 4;
-                for (int k = 0; k < 4; k++) {
-                    s16 *v = p[edge + (k & 1) * 2];
-                    make_vertex(pathSides, first + k, v[0], v[1] - (k >> 1) * 1300, v[2],
-                                (k & 1) * (x[j + 1] - x[j]) * 3, (k >> 1) * 3900, 170, 170, 170, 255);
-                }
-                gSPVertex(dl++, &pathSides[first], 4, 0);
-                gSP2Triangles(dl++, 0, 1, 2, 0, 1, 3, 2, 0);
-            }
-            gSPVertex(dl++, &courtPathVertices[base], 4, 0);
-            gSP2Triangles(dl++, 0, a, b, 0, b, a, 3, 0);
-        }
     }
     // The enclosed original set has only the inward-facing tower panels.
     // Fit complete octagonal masonry and roof caps around their footprint.
@@ -1289,7 +1289,6 @@ void landscape_load(s32 area) {
                 floor && floor->type != SURFACE_DEATH_PLANE ? (s16) y : -11000;
         }
     memset(backTag, 0, sizeof(backTag));
-    viewOriginX = viewOriginZ = 0;
     build_home_rim();
     load_courtyard();
     build_court_paths();

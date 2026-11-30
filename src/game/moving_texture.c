@@ -211,7 +211,7 @@ struct MovtexObject gMovtexNonColored[] = {
       LAYER_TRANSPARENT_INTER },
 
     // The waterfall outside the castle
-    { MOVTEX_CASTLE_WATERFALL, TEXTURE_WATER, 15, castle_grounds_movtex_tris_waterfall,
+    { MOVTEX_CASTLE_WATERFALL, TEXTURE_WATER, 16, castle_grounds_movtex_tris_waterfall,
       dl_waterbox_rgba16_begin, dl_waterbox_end, castle_grounds_dl_waterfall, 0xff, 0xff, 0xff, 0xb4,
       LAYER_TRANSPARENT_INTER },
 
