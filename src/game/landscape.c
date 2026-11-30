@@ -18,6 +18,8 @@
 #include "engine/surface_load.h"
 #include "pc/lua/utils/smlua_collision_utils.h"
 #include "landscape.h"
+#include "pc/configfile.h"
+#include "segment2.h"
 #include "levels/castle_courtyard/header.h"
 #include "macro_special_objects.h"
 
@@ -47,7 +49,8 @@ enum { WATER_Y = 80, ROCK_SIDES = 6, ROCK_FACES = ROCK_SIDES * 3 };
 struct GroundCell {
     s64 x, z;
     s16 localX, localZ;
-    struct Surface *tri[2], *rock[ROCK_FACES];
+    u8 visiblePasses;
+    struct Surface *tri[2], *rock[ROCK_FACES], *lid[4];
 };
 static struct GroundCell ground[PATCHES];
 static s64 centerX, centerZ;
@@ -87,13 +90,14 @@ static double bank_shape(double t) {
     return j == 8 ? castleBank[j] : lerp(castleBank[j], castleBank[j + 1], i - j);
 }
 struct Climate {
-    double woods, sand, ice, height, mountain, waterY;
+    double woods, sand, ice, height, mountain, waterY, forest, oasis, volcanic, basin;
+    enum { FRESH, COLD, FROZEN, MAGMA } liquid;
 };
 static double river_distance(double x, double z) {
     double warp = 32 * (noise(x, z, 37, 376) - .5) + 8 * (noise(x, z, 11, 87) - .5);
     return fabs(remainder(x + warp - 31, 67));
 }
-static struct Climate sample(s64 x, s64 z) {
+static struct Climate generate_climate(s64 x, s64 z) {
     double distance = fmax(fabs((double) x), fabs((double) z));
     double outskirts = smooth((distance - 16) / 18);
     double weather = noise(x, z, 80, 32421);
@@ -152,43 +156,146 @@ static struct Climate sample(s64 x, s64 z) {
     c.sand *= 1 - snowline;
     c.waterY = WATER_Y + uplift;
     c.height += uplift;
+    c.basin = basin;
+    c.forest = (1 - c.ice) * (1 - c.sand) * (1 - mountain) * smooth((noise(x, z, 39, 684) - .48) / .23)
+               * outskirts;
+    // Wind-aligned asymmetric ridges flatten at the wet fringe of an oasis.
+    double phase = x / 10. + z / 24. + 1.8 * noise(x, z, 19, 182);
+    phase -= floor(phase);
+    double dune = smooth(phase < .72 ? phase / .72 : (1 - phase) / .28);
+    c.oasis = sand * smooth(basin / .45);
+    c.height += sand * (1 - smooth(carve / .32)) * outskirts * (180 + 580 * dune);
+    if (c.height < c.waterY)
+        c.height += 70 * (noise(x, z, 3, 721) - .5) * smooth((c.waterY - c.height) / 150);
+    c.liquid = c.ice > .5
+                   ? ((basin > .02 ? (lake >> 27) & 1 : noise(x, z, 12, 810) > .5) ? FROZEN : COLD)
+                   : FRESH;
+    // Each volcanic province has a single displaced cone, an ash apron,
+    // a raised rim and a depressed, lava-filled caldera.
+    s64 vx = (s64) floor((x + 52.) / 104), vz = (s64) floor((z + 52.) / 104);
+    u32 vent = hash(vx, vz, 915);
+    double dx = x - (104. * vx + (int) (vent % 25) - 12),
+           dz = z - (104. * vz + (int) ((vent >> 8) % 25) - 12);
+    double radius = hypot(dx, dz * .93) + 1.3 * (noise(x, z, 6, 211) - .5);
+    if ((vx || vz) && (vent % 4) != 0 && radius < 26) {
+        c.volcanic = smooth((26 - radius) / 9);
+        double cone = 550 + 3650 * smooth((21 - radius) / 16) - 3100 * smooth((5.8 - radius) / 3.4);
+        c.height = lerp(c.height, cone + 150 * (noise(x, z, 4, 550) - .5), c.volcanic);
+        c.sand *= 1 - c.volcanic;
+        c.ice *= 1 - c.volcanic;
+        c.forest *= 1 - c.volcanic;
+        c.oasis *= 1 - c.volcanic;
+        if (c.volcanic > .5) {
+            c.waterY = radius < 5 ? 1590 : -10000;
+            c.liquid = radius < 5 ? MAGMA : FRESH;
+        }
+    }
     double pad = smooth((10 - fabs((double) x)) / 3) * smooth((-z - 14.) / 2) * smooth((29. + z) / 4);
     c.height = lerp(c.height, COURT_Y - 232, pad);
     return c;
+}
+// World-coordinate tags survive origin shifts and distinguish wrapped slots on teleports.
+// Include the distant terrain ring and its slope halo in the coordinate cache.
+enum { CACHE_SIDE = 128 };
+STATIC_ASSERT((CACHE_SIDE & (CACHE_SIDE - 1)) == 0 && CACHE_SIDE >= ROW + 2, "terrain cache size");
+struct ClimateEntry {
+    s64 x, z;
+    bool valid;
+    struct Climate value;
+};
+static struct ClimateEntry climateCache[CACHE_SIDE][CACHE_SIDE];
+
+static struct Climate sample(s64 x, s64 z) {
+    struct ClimateEntry *entry = &climateCache[(u64) z & (CACHE_SIDE - 1)][(u64) x & (CACHE_SIDE - 1)];
+    if (!entry->valid || entry->x != x || entry->z != z) {
+        entry->value = generate_climate(x, z);
+        entry->x = x;
+        entry->z = z;
+        entry->valid = true;
+    }
+    return entry->value;
 }
 struct TerrainVertex {
     struct Climate climate;
     double shade;
     u8 stone;
 };
-static struct TerrainVertex terrain_vertex(s64 x, s64 z) {
+struct VertexEntry {
+    s64 x, z;
+    bool valid;
+    struct TerrainVertex value;
+};
+static struct VertexEntry vertexCache[CACHE_SIDE][CACHE_SIDE];
+
+static const struct TerrainVertex *terrain_vertex(s64 x, s64 z) {
+    struct VertexEntry *entry = &vertexCache[(u64) z & (CACHE_SIDE - 1)][(u64) x & (CACHE_SIDE - 1)];
+    if (entry->valid && entry->x == x && entry->z == z)
+        return &entry->value;
+    entry->x = x;
+    entry->z = z;
+    entry->valid = true;
     double sx = (sample(x + 1, z).height - sample(x - 1, z).height) / (2 * CELL);
     double sz = (sample(x, z + 1).height - sample(x, z - 1).height) / (2 * CELL);
     struct Climate climate = sample(x, z);
-    return (struct TerrainVertex) {
+    entry->value = (struct TerrainVertex) {
         climate, .64 + .36 * fmax(0, (.82 - .48 * sx - .31 * sz) / sqrt(1 + sx * sx + sz * sz)),
         fmax(190 * climate.mountain * smooth((climate.height - 700) / 1700),
              215 * smooth((hypot(sx, sz) - .32) / .38))
             * (1 - .65 * climate.ice)
     };
+    return &entry->value;
+}
+static struct Climate local_climate(float x, float z) {
+    return sample(originX + (s64) floor(x / CELL), originZ + (s64) floor(z / CELL));
+}
+bool landscape_cold_water(float x, float z) {
+    if (gCurrLevelNum != LEVEL_CASTLE_GROUNDS || gCurrAreaIndex != 1)
+        return false;
+    struct Climate c = local_climate(x, z);
+    return c.liquid == COLD || c.liquid == FROZEN;
+}
+const char *landscape_biome_name(void) {
+    if (gCurrLevelNum != LEVEL_CASTLE_GROUNDS || gCurrAreaIndex != 1 || !gMarioState)
+        return NULL;
+    s64 x = originX + (s64) floor(gMarioState->pos[0] / CELL),
+        z = originZ + (s64) floor(gMarioState->pos[2] / CELL);
+    if (llabs(x) <= HOME && llabs(z) <= HOME)
+        return "Castle Grounds";
+    struct Climate c = sample(x, z);
+    if (c.volcanic > .45)
+        return "Volcano";
+    if (c.oasis > .36)
+        return "Desert Oasis";
+    if (c.mountain > .55)
+        return "Mountain";
+    if (c.ice > .5)
+        return "Snow Ridges";
+    if (c.sand > .5)
+        return "Dunes";
+    if (c.forest > .48)
+        return "Forest";
+    if (c.woods > .5)
+        return "Woodland";
+    return "Meadow";
 }
 static int paint_vertex(Vtx *v, Vec3s pos, int u, int t, int pass, const struct TerrainVertex *point) {
     struct Climate c = point->climate;
-    int alpha = pass == 3   ? point->stone
-                : pass == 2 ? 255 * (1 - c.ice - c.sand)
+    double soot = 1 - .62 * c.volcanic;
+    int alpha = pass == 3   ? fmax(point->stone, 255 * c.volcanic)
+                : pass == 2 ? 255 * (1 - c.ice - c.sand * (1 - c.oasis))
                 : pass == 1 ? 255 * smooth(c.ice * 8)
                             : 255;
-    double woods = pass == 2 ? c.woods : 0;
-    make_vertex(v, 0, pos[0], pos[1], pos[2], u, t, (255 - 87 * woods) * point->shade,
-                (255 - 47 * woods) * point->shade, (255 - 65 * woods) * point->shade, alpha);
+    double woods = pass == 2 ? fmax(c.woods, c.forest) : 0;
+    make_vertex(v, 0, pos[0], pos[1], pos[2], u, t, (255 - 87 * woods) * point->shade * soot,
+                (255 - 47 * woods - 20 * c.forest) * point->shade * soot,
+                (255 - 65 * woods - 25 * c.forest) * point->shade * soot, alpha);
     return alpha;
 }
 static const u8 *terrain_texture(int pass) {
-    const u8 *textures[] = { generic_09002800, snow_09008800, outside_09003800, generic_09003000 };
+    const u8 *textures[] = { outside_09008000, snow_09008800, outside_09003800, generic_09003000 };
     return textures[pass];
 }
-// Keep a terrain backdrop around the landmark after the collision window
-// moves away. Tiles share the streaming grid's boundary vertices and UVs.
+// Distant terrain follows Mario. Its inner edge shares the active grid's vertices and UVs.
 enum {
     BACK_RADIUS = 48,
     TILE = 4,
@@ -199,21 +306,55 @@ static Vtx backVertices[4][BACK_COUNT][40];
 static Gfx backTiles[4][BACK_COUNT][21], backList[4][BACK_COUNT + 32];
 static u8 backVisible[4][BACK_COUNT];
 static Vtx backWaterVertices[BACK_COUNT][TILE * TILE * 8];
-static Gfx backWaterTiles[BACK_COUNT][TILE * TILE * 4 + 1], backWaterList[BACK_COUNT + 32];
+static Gfx backWaterTiles[BACK_COUNT][TILE * TILE * 24 + 1], backWaterList[BACK_COUNT + 32];
 static bool backWet[BACK_COUNT];
 static Gfx *backWaterScroll;
 extern u8 texture_waterbox_water[];
-static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], const double level[4]);
+static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], const double level[4],
+                       int liquid, struct Surface **lid);
 static Gfx *feature_begin(Gfx *dl, const u8 *texture, bool clamp);
 static void feature_end(Gfx *dl);
 
+static s64 viewOriginX, viewOriginZ;
+static int viewRadius;
+struct BackTag {
+    s64 x, z;
+    int lx, lz;
+    bool valid;
+};
+static struct BackTag backTag[BACK_COUNT];
+static int view_tiles(void) {
+    return fmax(3, fmin(BACK_SIDE / 2, configTerrainDistance));
+}
+static int back_slot(s64 x, s64 z) {
+    int i = (x / TILE) % BACK_SIDE, j = (z / TILE) % BACK_SIDE;
+    return (i + BACK_SIDE) % BACK_SIDE + BACK_SIDE * ((j + BACK_SIDE) % BACK_SIDE);
+}
+Gfx *geo_landscape_view_offset(s32 context, struct GraphNode *node, UNUSED Mat4 m) {
+    if (context == GEO_CONTEXT_RENDER) {
+        struct GraphNodeTranslation *t = (struct GraphNodeTranslation *) node->next;
+        t->translation[0] = (viewOriginX - originX) * CELL;
+        t->translation[2] = (viewOriginZ - originZ) * CELL;
+    }
+    return NULL;
+}
 static void build_backdrop(void) {
-    for (int tz = 0; tz < BACK_SIDE; tz++)
-        for (int tx = 0; tx < BACK_SIDE; tx++) {
-            int tile = tz * BACK_SIDE + tx, x = tx * TILE - BACK_RADIUS, z = tz * TILE - BACK_RADIUS;
+    viewRadius = view_tiles();
+    if (llabs(centerX - viewOriginX) > 12)
+        viewOriginX = centerX;
+    if (llabs(centerZ - viewOriginZ) > 12)
+        viewOriginZ = centerZ;
+    for (int tz = -viewRadius; tz < viewRadius; tz++)
+        for (int tx = -viewRadius; tx < viewRadius; tx++) {
+            s64 x = centerX + tx * TILE, z = centerZ + tz * TILE;
             if (x >= -HOME && x < HOME && z >= -HOME && z < HOME)
                 continue;
-            struct TerrainVertex grid[TILE + 1][TILE + 1];
+            int tile = back_slot(x, z), lx = x - viewOriginX, lz = z - viewOriginZ;
+            struct BackTag *tag = &backTag[tile];
+            if (tag->valid && tag->x == x && tag->z == z && tag->lx == lx && tag->lz == lz)
+                continue;
+            *tag = (struct BackTag) { x, z, lx, lz, true };
+            const struct TerrainVertex *grid[TILE + 1][TILE + 1];
             for (int dz = 0; dz <= TILE; dz++)
                 for (int dx = 0; dx <= TILE; dx++)
                     grid[dz][dx] = terrain_vertex(x + dx, z + dz);
@@ -222,12 +363,13 @@ static void build_backdrop(void) {
                 for (int dx = 0; dx < TILE; dx++) {
                     double h[4], level[4];
                     for (int i = 0; i < 4; i++) {
-                        struct Climate c = grid[dz + (i >> 1)][dx + (i & 1)].climate;
+                        struct Climate c = grid[dz + (i >> 1)][dx + (i & 1)]->climate;
                         h[i] = lround(c.height);
                         level[i] = lround(c.waterY);
                     }
                     water = water_cell(water, &backWaterVertices[tile][8 * (TILE * dz + dx)],
-                                       (x + dx) * CELL, (z + dz) * CELL, h, level);
+                                       (lx + dx) * CELL, (lz + dz) * CELL, h, level,
+                                       grid[dz][dx]->climate.liquid, NULL);
                 }
             backWet[tile] = water != backWaterTiles[tile];
             gSPEndDisplayList(water++);
@@ -237,8 +379,8 @@ static void build_backdrop(void) {
                 for (int row = 0; row < TILE; row++) {
                     for (int k = 0; k < 10; k++) {
                         int dx = k / 2, dz = row + (k & 1);
-                        struct TerrainVertex *p = &grid[dz][dx];
-                        Vec3s pos = { (x + dx) * CELL, lround(p->climate.height), (z + dz) * CELL };
+                        const struct TerrainVertex *p = grid[dz][dx];
+                        Vec3s pos = { (lx + dx) * CELL, lround(p->climate.height), (lz + dz) * CELL };
                         visible |= paint_vertex(&backVertices[pass][tile][row * 10 + k], pos, dx * 2048,
                                                 dz * 2048, pass, p);
                     }
@@ -252,6 +394,7 @@ static void build_backdrop(void) {
         }
 }
 static void select_backdrop(void) {
+    build_backdrop();
     Gfx *water = feature_begin(backWaterList, texture_waterbox_water, false);
     backWaterScroll = water++;
     for (int pass = 0; pass < 4; pass++) {
@@ -263,13 +406,15 @@ static void select_backdrop(void) {
         const u8 *texture = terrain_texture(pass);
         gDPLoadTextureBlock(dl++, texture, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0, G_TX_WRAP, G_TX_WRAP,
                             5, 5, G_TX_NOLOD, G_TX_NOLOD);
-        for (int tz = 0; tz < BACK_SIDE; tz++)
-            for (int tx = 0; tx < BACK_SIDE; tx++) {
-                int x = tx * TILE - BACK_RADIUS, z = tz * TILE - BACK_RADIUS;
-                if (x >= centerX - SIDE / 2 && x < centerX + SIDE / 2 && z >= centerZ - SIDE / 2
-                    && z < centerZ + SIDE / 2)
+        for (int tz = -viewRadius; tz < viewRadius; tz++)
+            for (int tx = -viewRadius; tx < viewRadius; tx++) {
+                s64 x = centerX + tx * TILE, z = centerZ + tz * TILE;
+                if (x >= -HOME && x < HOME && z >= -HOME && z < HOME)
                     continue;
-                int tile = tz * BACK_SIDE + tx;
+                if (tx >= -SIDE / 2 / TILE && tx < SIDE / 2 / TILE && tz >= -SIDE / 2 / TILE
+                    && tz < SIDE / 2 / TILE)
+                    continue;
+                int tile = back_slot(x, z);
                 if (!pass && backWet[tile])
                     gSPDisplayList(water++, backWaterTiles[tile]);
                 if (backVisible[pass][tile])
@@ -302,10 +447,11 @@ enum { FEATURE_SITES = (SIDE / 4) * (SIDE / 4), BLOOMS = 7 };
 static Vtx rockVertices[FEATURE_SITES * ROCK_FACES * 3], flowerVertices[FEATURE_SITES * BLOOMS * 8];
 static Vtx sprigs[FEATURE_SITES * BLOOMS * 6];
 static Gfx stemList[FEATURE_SITES * BLOOMS * 2 + 16];
-static Gfx rockList[2 * FEATURE_SITES * ROCK_FACES + 32], flowerList[4 * FEATURE_SITES * BLOOMS + 32];
+static Gfx rockList[FEATURE_SITES * (2 * ROCK_FACES + 10) + 32],
+    flowerList[4 * FEATURE_SITES * BLOOMS + 32];
 extern u8 wiggler_seg5_texture_05008230[];
 static Vtx waterVertices[PATCHES * 8];
-static Gfx waterList[4 * PATCHES + 32];
+static Gfx waterList[24 * PATCHES + 32];
 static Gfx *waterScroll;
 
 static double triangle_height(const double h[4], double u, double v) {
@@ -318,7 +464,10 @@ f32 landscape_water_level(f32 x, f32 z, f32 existing) {
         return existing;
     double gx = x / CELL, gz = z / CELL;
     s64 wx = originX + (s64) floor(gx), wz = originZ + (s64) floor(gz);
-    if (llabs(wx) <= HOME && llabs(wz) <= HOME)
+    if (wx >= -HOME && wx < HOME && wz >= -HOME && wz < HOME)
+        return existing;
+    int liquid = sample(wx, wz).liquid;
+    if (liquid == MAGMA || liquid == FROZEN)
         return existing;
     s64 ix = wx - centerX + SIDE / 2, iz = wz - centerZ + SIDE / 2;
     double h[4], level[4];
@@ -354,7 +503,16 @@ static void feature_end(Gfx *dl) {
     gSPEndDisplayList(dl++);
 }
 // Clip each water polygon on the very same diagonal used by Mario's floor.
-static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], const double level[4]) {
+static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], const double level[4],
+                       int liquid, struct Surface **lid) {
+    if (h[0] >= level[0] && h[1] >= level[1] && h[2] >= level[2] && h[3] >= level[3])
+        return dl;
+    bool solid = liquid == FROZEN || liquid == MAGMA;
+    if (solid) {
+        const u8 *texture = liquid == FROZEN ? snow_09002000 : texture_waterbox_lava;
+        gDPLoadTextureBlock(dl++, texture, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0, G_TX_WRAP, G_TX_WRAP,
+                            5, 5, G_TX_NOLOD, G_TX_NOLOD);
+    }
     const int corners[2][3] = { { 0, 2, 1 }, { 1, 2, 3 } };
     for (int t = 0; t < 2; t++) {
         int count = 0;
@@ -375,6 +533,25 @@ static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], con
             }
         }
         if (count >= 3) {
+            if (solid) {
+                for (int k = 0; k < count; k++) {
+                    verts[k].v.cn[0] = liquid == MAGMA ? 255 : 195;
+                    verts[k].v.cn[1] = liquid == MAGMA ? 180 : 224;
+                    verts[k].v.cn[2] = liquid == MAGMA ? 115 : 255;
+                    verts[k].v.cn[3] = 255;
+                }
+                if (lid) {
+                    Vec3s p[4];
+                    for (int k = 0; k < count; k++)
+                        for (int axis = 0; axis < 3; axis++)
+                            p[k][axis] = lround(verts[k].v.ob[axis]);
+                    for (int k = 0; k < count - 2; k++)
+                        if (!lid[t * 2 + k])
+                            lid[t * 2 + k] = smlua_collision_add_surface(
+                                false, liquid == MAGMA ? SURFACE_BURNING : SURFACE_ICE, p[0], p[k + 1],
+                                p[k + 2]);
+                }
+            }
             gSPVertex(dl++, verts, count, 0);
             if (count == 4) {
                 gSP2Triangles(dl++, 0, 1, 2, 0, 0, 2, 3, 0);
@@ -384,6 +561,9 @@ static Gfx *water_cell(Gfx *dl, Vtx *verts, int x, int z, const double h[4], con
         }
         verts += 4;
     }
+    if (solid)
+        gDPLoadTextureBlock(dl++, texture_waterbox_water, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0,
+                            G_TX_WRAP, G_TX_WRAP, 5, 5, G_TX_NOLOD, G_TX_NOLOD);
     return dl;
 }
 static Gfx *rock_face(Gfx *dl, Vtx *v, struct Surface **collision, Vec3s a, Vec3s b, Vec3s c,
@@ -405,11 +585,14 @@ static Gfx *rock_face(Gfx *dl, Vtx *v, struct Surface **collision, Vec3s a, Vec3
     gSP1Triangle(dl++, 0, 1, 2, 0);
     return dl;
 }
-static Gfx *boulder(Gfx *dl, int site, struct GroundCell *cell, const double groundY[4], u32 seed) {
+static Gfx *boulder(Gfx *dl, int site, struct GroundCell *cell, const double groundY[4], u32 seed,
+                    struct Climate c) {
     Vec3s base[ROCK_SIDES], shoulder[ROCK_SIDES];
     int cx = cell->localX + CELL / 2, cz = cell->localZ + CELL / 2;
     double radius = 65 + (seed & 127), wide = .53 + ((seed >> 8) & 63) / 120.,
            height = radius * (.40 + ((seed >> 16) & 127) / 145.);
+    height *= 1 - .43 * c.sand + .55 * c.volcanic + .25 * c.mountain;
+    wide *= 1 - .25 * c.ice;
     double groundCenter = triangle_height(groundY, .5, .5);
     Vec3s peak = { cx + (int) (radius * .17), lround(groundCenter + height), cz };
     for (int i = 0; i < ROCK_SIDES; i++) {
@@ -434,7 +617,7 @@ static Gfx *boulder(Gfx *dl, int site, struct GroundCell *cell, const double gro
     }
     return dl;
 }
-static void build_features(const struct TerrainVertex *points) {
+static void build_features(const struct TerrainVertex *const *points) {
     Gfx *water = feature_begin(waterList, texture_waterbox_water, false);
     waterScroll = water++;
     Gfx *rocks = feature_begin(rockList, generic_09002000, false);
@@ -453,20 +636,31 @@ static void build_features(const struct TerrainVertex *points) {
             double h[4] = { heights[k], heights[k + 1], heights[k + ROW], heights[k + ROW + 1] };
             double level[4] = { waterHeights[k], waterHeights[k + 1], waterHeights[k + ROW],
                                 waterHeights[k + ROW + 1] };
-            water = water_cell(water, &waterVertices[(z * SIDE + x) * 8], lx, lz, h, level);
-            if (fmin(fmin(h[0] - level[0], h[1] - level[1]), fmin(h[2] - level[2], h[3] - level[3]))
-                <= 12)
-                continue;
+            struct Climate c = points[k]->climate;
+            struct GroundCell *cell =
+                &ground[((wz % SIDE + SIDE) % SIDE) * SIDE + (wx % SIDE + SIDE) % SIDE];
+            water = water_cell(water, &waterVertices[(z * SIDE + x) * 8], lx, lz, h, level, c.liquid,
+                               cell->lid);
+            bool wet = h[0] < level[0];
             int site = (z / 4) * (SIDE / 4) + x / 4;
             u32 seed = hash((wx - (x % 4)) / 4, (wz - (z % 4)) / 4, 671);
             if ((x % 4) != (int) ((seed >> 10) & 3) || (z % 4) != (int) ((seed >> 14) & 3))
                 continue;
-            struct Climate c = points[k].climate;
-            if ((seed & 255) < 42 + 125 * c.mountain + 35 * c.ice + 24 * c.sand) {
+
+            if ((seed & 255)
+                < 42 + 125 * c.mountain + 35 * c.ice + 24 * c.sand + 70 * wet + 65 * c.volcanic) {
                 int rx = (wx % SIDE + SIDE) % SIDE, rz = (wz % SIDE + SIDE) % SIDE;
-                rocks = boulder(rocks, site, &ground[rz * SIDE + rx], h, seed);
-            } else if (c.woods < .48 && c.sand < .45 && c.ice < .45 && c.mountain < .42
-                       && ((seed >> 19) & 3) != 0) {
+                const u8 *stone = c.volcanic > .5    ? snow_09003800
+                                  : c.ice > .5       ? snow_09002000
+                                  : c.sand > .5      ? generic_09005000
+                                  : c.forest > .48   ? generic_09009800
+                                  : c.mountain > .55 ? generic_09003000
+                                                     : generic_09002000;
+                gDPLoadTextureBlock(rocks++, stone, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0, G_TX_WRAP,
+                                    G_TX_WRAP, 5, 5, G_TX_NOLOD, G_TX_NOLOD);
+                rocks = boulder(rocks, site, &ground[rz * SIDE + rx], h, seed, c);
+            } else if (!wet && c.volcanic < .3 && c.woods < .48 && c.sand < .45 && c.ice < .45
+                       && c.mountain < .42 && ((seed >> 19) & 3) != 0) {
                 for (int bloom = 0; bloom < BLOOMS; bloom++) {
                     u32 r = hash(wx, wz, seed + bloom);
                     double u = .12 + (r & 255) / 340., v = .12 + ((r >> 8) & 255) / 340.;
@@ -524,14 +718,15 @@ Gfx *geo_landscape_features(s32 context, struct GraphNode *node, UNUSED Mat4 mat
 
 static void build(void) {
     select_backdrop();
-    struct TerrainVertex points[ROW * ROW];
+    const struct TerrainVertex *points[ROW * ROW];
     for (int z = 0; z < ROW; z++)
         for (int x = 0; x < ROW; x++) {
             int k = z * ROW + x;
             points[k] = terrain_vertex(centerX + x - SIDE / 2, centerZ + z - SIDE / 2);
-            heights[k] = lround(points[k].climate.height);
-            waterHeights[k] = lround(points[k].climate.waterY);
+            heights[k] = lround(points[k]->climate.height);
+            waterHeights[k] = lround(points[k]->climate.waterY);
         }
+    Gfx *passes[4];
     for (int pass = 0; pass < 4; pass++) {
         Gfx *dl = lists[pass];
         gDPPipeSync(dl++);
@@ -541,52 +736,69 @@ static void build(void) {
         const u8 *texture = terrain_texture(pass);
         gDPLoadTextureBlock(dl++, texture, G_IM_FMT_RGBA, G_IM_SIZ_16b, 32, 32, 0, G_TX_WRAP, G_TX_WRAP,
                             5, 5, G_TX_NOLOD, G_TX_NOLOD);
-        for (int z = 0; z < SIDE; z++)
-            for (int x = 0; x < SIDE; x++) {
-                int cell = z * SIDE + x, k = z * ROW + x;
-                s64 wx = centerX + x - SIDE / 2, wz = centerZ + z - SIDE / 2;
-                int ringX = (wx % SIDE + SIDE) % SIDE, ringZ = (wz % SIDE + SIDE) % SIDE;
-                struct GroundCell *g = &ground[ringZ * SIDE + ringX];
-                int localX = (wx - originX) * CELL, localZ = (wz - originZ) * CELL;
-                if (!pass && g->tri[0]
-                    && (g->x != wx || g->z != wz || g->localX != localX || g->localZ != localZ)) {
+        passes[pass] = dl;
+    }
+    for (int z = 0; z < SIDE; z++) {
+        for (int x = 0; x < SIDE; x++) {
+            int k = z * ROW + x;
+            s64 wx = centerX + x - SIDE / 2, wz = centerZ + z - SIDE / 2;
+            int ringX = (wx % SIDE + SIDE) % SIDE, ringZ = (wz % SIDE + SIDE) % SIDE;
+            int cell = ringZ * SIDE + ringX;
+            struct GroundCell *g = &ground[cell];
+            int localX = (wx - originX) * CELL, localZ = (wz - originZ) * CELL;
+            bool retained = g->tri[0] && g->tri[1] && g->x == wx && g->z == wz && g->localX == localX
+                            && g->localZ == localZ;
+            if (!retained) {
+                if (g->tri[0] || g->tri[1] || g->visiblePasses) {
                     for (int t = 0; t < ROCK_FACES; t++) {
                         delete_surface(g->rock[t]);
                         g->rock[t] = NULL;
+                    }
+                    for (int j = 0; j < 4; j++) {
+                        delete_surface(g->lid[j]);
+                        g->lid[j] = NULL;
                     }
                     delete_surface(g->tri[0]);
                     delete_surface(g->tri[1]);
                     g->tri[0] = g->tri[1] = NULL;
                 }
+                g->visiblePasses = 0;
                 if (wx >= -HOME && wx < HOME && wz >= -HOME && wz < HOME)
                     continue;
+                g->x = wx;
+                g->z = wz;
+                g->localX = localX;
+                g->localZ = localZ;
                 Vec3s p[4];
-                int visible = 0;
                 for (int corner = 0; corner < 4; corner++) {
                     int dx = corner & 1, dz = corner >> 1, n = k + dx + dz * ROW;
-                    p[corner][0] = (wx + dx - originX) * CELL;
+                    p[corner][0] = localX + dx * CELL;
                     p[corner][1] = heights[n];
-                    p[corner][2] = (wz + dz - originZ) * CELL;
-                    visible |= paint_vertex(&vertices[pass][cell * 4 + corner], p[corner], dx * 2048,
-                                            dz * 2048, pass, &points[n]);
+                    p[corner][2] = localZ + dz * CELL;
+                    for (int pass = 0; pass < 4; pass++) {
+                        if (paint_vertex(&vertices[pass][cell * 4 + corner], p[corner], dx * 2048,
+                                         dz * 2048, pass, points[n]))
+                            g->visiblePasses |= 1 << pass;
+                    }
                 }
-                if (!pass && !g->tri[0]) {
-                    g->x = wx;
-                    g->z = wz;
-                    g->localX = localX;
-                    g->localZ = localZ;
-                    s16 surface = SURFACE_NOT_SLIPPERY;
-                    g->tri[0] = smlua_collision_add_surface(false, surface, p[0], p[2], p[1]);
-                    g->tri[1] = smlua_collision_add_surface(false, surface, p[1], p[2], p[3]);
-                    for (int t = 0; t < 2; t++)
-                        if (g->tri[t])
-                            g->tri[t]->flags |= LANDSCAPE_WILD_SLOPE;
-                }
-                if (!visible)
+                g->tri[0] = smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, p[0], p[2], p[1]);
+                g->tri[1] = smlua_collision_add_surface(false, SURFACE_NOT_SLIPPERY, p[1], p[2], p[3]);
+                for (int t = 0; t < 2; t++)
+                    if (g->tri[t])
+                        g->tri[t]->flags |= LANDSCAPE_WILD_SLOPE;
+            }
+            for (int pass = 0; pass < 4; pass++) {
+                if (!(g->visiblePasses & (1 << pass)))
                     continue;
+                Gfx *dl = passes[pass];
                 gSPVertex(dl++, &vertices[pass][cell * 4], 4, 0);
                 gSP2Triangles(dl++, 0, 2, 1, 0, 1, 2, 3, 0);
+                passes[pass] = dl;
             }
+        }
+    }
+    for (int pass = 0; pass < 4; pass++) {
+        Gfx *dl = passes[pass];
         gSPTexture(dl++, 0xffff, 0xffff, 0, G_TX_RENDERTILE, G_OFF);
         gSPSetGeometryMode(dl++, G_LIGHTING | G_CULL_BACK);
         gDPSetCombineMode(dl++, G_CC_SHADE, G_CC_SHADE);
@@ -595,7 +807,7 @@ static void build(void) {
     build_features(points);
 }
 
-enum { BLOCKS = 6, SLOTS = 3 };
+enum { BLOCKS = 6, SLOTS = 7 };
 struct Site {
     bool occupied;
     s64 x, z;
@@ -611,23 +823,52 @@ static bool live(struct Site *s, int i) {
 static void place(struct Site *s, int slot, int model, const BehaviorScript *bhv, s64 x, s64 z,
                   float scale) {
     struct Climate climate = sample(x, z);
-    if (climate.height < climate.waterY + 20 || authored(x, z)
-        || (llabs(x) < 14 && z >= -25 && z <= -14))
+    bool aquatic = bhv == bhvClamShell || bhv == bhvSeaweed || bhv == bhvSkeeter || bhv == bhvBlueFish;
+    if ((aquatic ? climate.height > climate.waterY - 50 || climate.liquid == MAGMA
+                 : climate.height < climate.waterY + 20)
+        || authored(x, z) || (llabs(x) < 14 && z >= -25 && z <= -14))
         return;
     int lx = (x - originX) * CELL, lz = (z - originZ) * CELL;
     float y = !originX && !originZ && llabs(x) <= HOME && llabs(z) <= HOME
                   ? find_floor_height(lx, 12000, lz)
-                  : sample(x, z).height;
+                  : climate.height;
+    if (bhv == bhvSkeeter)
+        y = climate.waterY;
+    if (bhv == bhvBlueFish)
+        y = (climate.height + climate.waterY) * .5;
+    if (bhv == bhvHoot)
+        y += 530;
     struct Object *o =
         spawn_object_abs_with_rot(gMarioObject, 0, model, bhv, lx, lround(y), lz, 0, hash(x, z, 5), 0);
     if (o) {
         // Sites stream independently on each client; their local coordinates differ after a rebase.
         o->coopFlags |= COOP_OBJ_FLAG_NON_SYNC;
         o->unused1 = (u32) (1 + (s - sites)) * SLOTS + slot;
+        if (bhv == bhvBlueFish || bhv == bhvHoot)
+            o->oBehParams = LANDSCAPE_WILDLIFE;
         obj_scale(o, scale);
     }
     s->actors[slot] = o;
     s->behavior[slot] = bhv;
+}
+void landscape_wildlife_loop(void) {
+    struct Object *o = gCurrentObject;
+    bool owl = o->behavior == bhvHoot;
+    double a = o->oTimer * (owl ? .018 : .033) + (o->oHomeZ * .01);
+    float radius = owl ? 220 : 85;
+    float x = o->oHomeX + radius * cos(a), z = o->oHomeZ + radius * sin(a);
+    float y = o->oHomeY + (owl ? 55 : 22) * sin(a * 2);
+    if (!owl) {
+        struct Climate c = local_climate(x, z);
+        float surface = landscape_water_level(x, z, -11000);
+        if (surface < c.height + 60)
+            return;
+        y = fmin(surface - 35, fmax(c.height + 25, y));
+    }
+    o->oPosX = x;
+    o->oPosY = y;
+    o->oPosZ = z;
+    o->oMoveAngleYaw = (s16) (-a * 10430.378);
 }
 static void populate(int shiftX, int shiftZ) {
     for (int j = 0; j < BLOCKS; j++)
@@ -656,6 +897,35 @@ static void populate(int shiftX, int shiftZ) {
             u32 h = hash(bx, bz, 9147);
             s64 x = bx * 4 + ((h >> 8) & 3), z = bz * 4 + ((h >> 12) & 3);
             struct Climate c = sample(x, z);
+            if (c.height < c.waterY - 55) {
+                if (c.liquid != MAGMA && c.liquid != FROZEN) {
+                    if ((h & 3) != 0)
+                        place(s, 0, MODEL_SEAWEED, bhvSeaweed, x, z, .55 + .35 * ((h >> 8) & 3));
+                    if (c.height < c.waterY - 150)
+                        place(s, 1, MODEL_FISH, bhvBlueFish, x, z, .7);
+                    if (c.liquid == FRESH && (h % 7) == 0)
+                        place(s, 3, MODEL_LANDSCAPE_CLAM, bhvClamShell, x, z, .65);
+                    if (c.liquid == FRESH && (h % 3) == 0)
+                        place(s, 4, MODEL_FISH, bhvBlueFish, x + 1, z, .6);
+                    if (c.liquid == FRESH && c.basin > .22 && (h % 9) == 0)
+                        place(s, 2, MODEL_SKEETER, bhvSkeeter, x, z, 1);
+                }
+                continue;
+            }
+            if (c.volcanic > .5)
+                continue;
+            if (c.forest > .48 || c.oasis > .28) {
+                for (int n = 0; n < 3; n++) {
+                    u32 tree = hash(bx, bz, 661 + n);
+                    place(s, 3 + n,
+                          c.oasis > .28 ? MODEL_SSL_PALM_TREE
+                                        : ((tree & 1) ? MODEL_COURTYARD_SPIKY_TREE
+                                                      : MODEL_CASTLE_GROUNDS_BUBBLY_TREE),
+                          bhvTree, bx * 4 + n, bz * 4 + ((tree >> 8) & 3), .78 + .09 * (tree % 6));
+                }
+                if (c.forest > .48 && h % 11 == 0)
+                    place(s, 6, MODEL_LANDSCAPE_OWL, bhvHoot, x, z, 1);
+            }
             if ((h & 255) < 85 + 150 * c.woods - 50 * c.sand - 65 * c.mountain)
                 place(s, 0,
                       c.ice > .55 || c.mountain > .55 ? MODEL_CCM_SNOW_TREE
@@ -666,8 +936,6 @@ static void populate(int shiftX, int shiftZ) {
             if ((h >> 24) < 85 + 70 * (c.sand + c.ice)) {
                 if (c.ice < .4 && c.sand < .45 && c.mountain < .45)
                     place(s, 1, MODEL_BUTTERFLY, bhvButterfly, rx, rz, 1);
-                else if (c.ice > .65 && (h & 1))
-                    place(s, 1, MODEL_CCM_SNOWMAN_BASE, bhvStaticObject, rx, rz, .48);
                 else if (c.sand > .65 && (h & 3) == 0)
                     place(s, 1, MODEL_SSL_PYRAMID_TOP, bhvStaticObject, rx, rz, .32);
             }
@@ -998,6 +1266,8 @@ void landscape_load(s32 area) {
     if (gCurrLevelNum != LEVEL_CASTLE_GROUNDS || area != 1)
         return;
     originX = originZ = centerX = centerZ = 0;
+    memset(climateCache, 0, sizeof(climateCache));
+    memset(vertexCache, 0, sizeof(vertexCache));
     memset(ground, 0, sizeof(ground));
     memset(sites, 0, sizeof(sites));
     prepare_home_collision();
@@ -1018,7 +1288,8 @@ void landscape_load(s32 area) {
             homeHeight[z + HOME][x + HOME] =
                 floor && floor->type != SURFACE_DEATH_PLANE ? (s16) y : -11000;
         }
-    build_backdrop();
+    memset(backTag, 0, sizeof(backTag));
+    viewOriginX = viewOriginZ = 0;
     build_home_rim();
     load_courtyard();
     build_court_paths();
@@ -1038,6 +1309,8 @@ void landscape_update(void) {
     if (gCurrLevelNum != LEVEL_CASTLE_GROUNDS || gCurrAreaIndex != 1 || !gMarioObject)
         return;
     struct MarioState *m = gMarioState;
+    if (viewRadius != view_tiles())
+        select_backdrop();
     int dx = shift_axis(m->pos[0], originX), dz = shift_axis(m->pos[2], originZ);
     s64 cx = originX + 4 * (s64) floor(m->pos[0] / (4 * CELL) + .5);
     s64 cz = originZ + 4 * (s64) floor(m->pos[2] / (4 * CELL) + .5);
@@ -1045,9 +1318,11 @@ void landscape_update(void) {
         return;
     originX += dx / CELL;
     originZ += dz / CELL;
-    centerX = cx;
-    centerZ = cz;
-    build();
+    if (cx != centerX || cz != centerZ || dx || dz) {
+        centerX = cx;
+        centerZ = cz;
+        build();
+    }
     for (int i = 0; i < MAX_PLAYERS; i++) {
         struct MarioState *p = &gMarioStates[i];
         if (!p->marioObj)

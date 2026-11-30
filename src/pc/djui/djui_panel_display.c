@@ -131,6 +131,7 @@ void djui_panel_display_create(struct DjuiBase* caller) {
             djui_selectionbox_create(body, DLANG(DISPLAY, ANTIALIASING), msaaChoices, choiceCount, &sMsaaSelection, djui_panel_display_msaa_change);
         }
 
+        djui_slider_create(body, "Terrain view distance", &configTerrainDistance, 3, 12, NULL);
         char* drawDistanceChoices[] = {
             DLANG(DISPLAY, D0P5X),
             DLANG(DISPLAY, D1X),

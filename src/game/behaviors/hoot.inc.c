@@ -1,3 +1,4 @@
+#include "game/landscape.h"
 // hoot.c.inc
 
 static u8 localTalkToHoot = 0;
@@ -8,6 +9,13 @@ static u8 bhv_hoot_ignore_if_true(void) {
 
 void bhv_hoot_init(void) {
     cur_obj_init_animation(0);
+    if (o->oBehParams == LANDSCAPE_WILDLIFE) {
+        cur_obj_become_intangible();
+        o->oHomeX = o->oPosX;
+        o->oHomeY = o->oPosY;
+        o->oHomeZ = o->oPosZ;
+        return;
+    }
 
     o->oHomeX = o->oPosX + 800.0f;
     o->oHomeY = o->oPosY - 150.0f;
@@ -271,6 +279,10 @@ static u8 hoot_wants_to_talk_continue_dialog(void) {
 }
 
 void bhv_hoot_loop(void) {
+    if (o->oBehParams == LANDSCAPE_WILDLIFE) {
+        landscape_wildlife_loop();
+        return;
+    }
     struct MarioState* marioState = nearest_mario_state_to_object(o);
     static u8 forceFlySanity = TRUE;
 

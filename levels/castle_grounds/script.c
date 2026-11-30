@@ -15,7 +15,9 @@
 #include "actors/group7.h"
 #include "actors/group9.h"
 #include "actors/group14.h"
-#include "levels/ccm/header.h"
+#include "actors/group1.h"
+#include "actors/group4.h"
+#include "actors/group13.h"
 #include "levels/ssl/header.h"
 
 #include "make_const_nonconst.h"
@@ -124,7 +126,10 @@ const LevelScript level_castle_grounds_entry[] = {
     LOAD_MODEL_FROM_GEO(MODEL_CASTLE_GROUNDS_CANNON_GRILL, castle_grounds_geo_000724),
 
     LOAD_MODEL_FROM_GEO(MODEL_SSL_PYRAMID_TOP, ssl_geo_000618),
-    LOAD_MODEL_FROM_GEO(MODEL_CCM_SNOWMAN_BASE, ccm_geo_0003F0),
+    LOAD_MODEL_FROM_GEO(MODEL_LANDSCAPE_OWL, hoot_geo),
+    LOAD_MODEL_FROM_GEO(MODEL_LANDSCAPE_CLAM, clam_shell_geo),
+    LOAD_MODEL_FROM_GEO(MODEL_SEAWEED, seaweed_geo),
+    LOAD_MODEL_FROM_GEO(MODEL_SKEETER, skeeter_geo),
     LOAD_MODEL_FROM_GEO(MODEL_LANDSCAPE_PIRANHA, piranha_plant_geo),
     LOAD_MODEL_FROM_GEO(MODEL_LANDSCAPE_SPINDRIFT, spindrift_geo),
     LOAD_MODEL_FROM_GEO(MODEL_CCM_SNOW_TREE, snow_tree_geo),

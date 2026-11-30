@@ -11,6 +11,8 @@ Gfx *geo_landscape_home(s32 context, struct GraphNode *node, Mat4 matrix);
 // Area-local model slot; the stock snow-level ID is used by the castle birds.
 #define MODEL_LANDSCAPE_SPINDRIFT 0x3C
 #define MODEL_LANDSCAPE_PIRANHA 0x3D
+#define MODEL_LANDSCAPE_OWL 0x3F
+#define MODEL_LANDSCAPE_CLAM 0x40
 
 #define LANDSCAPE_HOME_ACTOR 0xffffffffu
 void landscape_anchor_actor(Mat4 matrix, Mat4 parent);
@@ -28,3 +30,10 @@ Gfx *geo_landscape_rim(s32 context, struct GraphNode *node, Mat4 matrix);
 bool landscape_hide_home_actor(const struct Object *o);
 f32 landscape_water_level(f32 x, f32 z, f32 existing);
 Gfx *geo_landscape_features(s32 context, struct GraphNode *node, Mat4 matrix);
+
+bool landscape_cold_water(float x, float z);
+const char *landscape_biome_name(void);
+void landscape_wildlife_loop(void);
+
+#define LANDSCAPE_WILDLIFE 0x4c530000
+Gfx *geo_landscape_view_offset(s32 context, struct GraphNode *node, Mat4 matrix);

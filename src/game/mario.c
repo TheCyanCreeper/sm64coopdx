@@ -1741,7 +1741,8 @@ void update_mario_health(struct MarioState *m) {
                 }
             } else {
                 if ((m->action & ACT_FLAG_SWIMMING) && !(m->action & ACT_FLAG_INTANGIBLE)) {
-                    terrainIsSnow = (m->area->terrainType & TERRAIN_MASK) == TERRAIN_SNOW;
+                    terrainIsSnow = (m->area->terrainType & TERRAIN_MASK) == TERRAIN_SNOW
+                                    || landscape_cold_water(m->pos[0], m->pos[2]);
 
                     // When Mario is near the water surface, recover health (unless in snow),
                     // when in snow terrains lose 3 health.

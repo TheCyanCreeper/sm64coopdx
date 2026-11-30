@@ -1,3 +1,4 @@
+#include "game/landscape.h"
 /**
  * @file blue_fish.inc.c
  * Implements behaviour and spawning for bhvBlueFish located in the castle aquarium outside of SA.
@@ -7,6 +8,10 @@
  * Determines fish movement.
  */
 void bhv_blue_fish_movement_loop(void) {
+    if (o->oBehParams == LANDSCAPE_WILDLIFE) {
+        landscape_wildlife_loop();
+        return;
+    }
     f32 randomSwitch;
     switch (o->oAction) {
         // Initial dive phase after spawning

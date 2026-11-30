@@ -375,6 +375,9 @@ struct Surface
     u32 socId;
 
     struct Object *object;
+    // Recorded at insertion, since Lua can edit vertices before removing a surface.
+    u8 cellMinX, cellMinZ, cellEndX, cellEndZ;
+    u32 poolIndex;
 };
 
 enum MarioAnimPart {

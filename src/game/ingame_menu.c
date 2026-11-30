@@ -3,6 +3,8 @@
 
 #include "actors/common1.h"
 #include "area.h"
+#include "landscape.h"
+#include "pc/configfile.h"
 #include "audio/external.h"
 #include "behavior_data.h"
 #include "camera.h"
@@ -3021,6 +3023,21 @@ s16 render_pause_courses_and_castle(void) {
             if (!gDjuiPanelPauseCreated && !gPauseMenuHidden) {
                 shade_screen();
                 print_hud_pause_colorful_str();
+                const char *biome = landscape_biome_name();
+                if (biome) {
+                    int change = !!(gPlayer1Controller->buttonPressed & R_CBUTTONS)
+                                 - !!(gPlayer1Controller->buttonPressed & L_CBUTTONS);
+                    if (change) {
+                        configTerrainDistance = MAX(3, MIN(12, (int) configTerrainDistance + change));
+                        configfile_save(configfile_name());
+                    }
+                    char label[64];
+                    snprintf(label, sizeof(label), "%s   C Left/Right View %u", biome, configTerrainDistance);
+                    gSPDisplayList(gDisplayListHead++, dl_ia_text_begin);
+                    gDPSetEnvColor(gDisplayListHead++, 255, 255, 255, gDialogTextAlpha);
+                    print_generic_ascii_string(10, 14, label);
+                    gSPDisplayList(gDisplayListHead++, dl_ia_text_end);
+                }
 
                 if (gLevelValues.extendedPauseDisplay) {
                     render_pause_castle_menu_box_extended(160, 143);

@@ -92,18 +92,24 @@ static void free_static_object_collision(void *ptr) {
     smlua_free_soc(ptr);
 }
 
-/**
- * Allocate a surface node from the appropriate pool.
- */
+// Partition list heads are plain SurfaceNodes. Only pool entries need a slot index.
+struct PooledSurfaceNode {
+    struct SurfaceNode node;
+    u32 poolIndex;
+};
+
 static struct SurfaceNode *alloc_surface_node(s32 poolType) {
-    gSurfaceNodesAllocated++;
     struct GrowingArray *pool;
     switch (poolType) {
         case SURFACE_POOL_DYNAMIC: pool = sSurfaceDynamicNodePool; break;
         case SURFACE_POOL_SOC:     pool = sSurfaceSOCNodePool; break;
         default:                   pool = sSurfaceStaticNodePool; break;
     }
-    return growing_array_alloc(pool, sizeof(struct SurfaceNode));
+    struct PooledSurfaceNode *entry = growing_array_alloc(pool, sizeof(*entry));
+    if (!entry) { return NULL; }
+    gSurfaceNodesAllocated++;
+    entry->poolIndex = pool->count - 1;
+    return &entry->node;
 }
 
 /**
@@ -120,6 +126,7 @@ struct Surface *alloc_surface(s32 poolType) {
     struct Surface *surface = growing_array_alloc(pool, sizeof(struct Surface));
     if (surface != NULL) {
         surface->poolType = poolType;
+        surface->poolIndex = pool->count - 1;
     }
     return surface;
 }
@@ -342,6 +349,14 @@ void add_surface(struct Surface *surface) {
     minCellZ = lower_cell_index(minZ);
     maxCellZ = upper_cell_index(maxZ);
 
+    if (minCellX <= maxCellX && minCellZ <= maxCellZ) {
+        // Keep the union if a hook has already inserted this surface.
+        surface->cellMinX = surface->cellEndX ? MIN(surface->cellMinX, minCellX) : minCellX;
+        surface->cellMinZ = surface->cellEndZ ? MIN(surface->cellMinZ, minCellZ) : minCellZ;
+        surface->cellEndX = MAX(surface->cellEndX, maxCellX + 1);
+        surface->cellEndZ = MAX(surface->cellEndZ, maxCellZ + 1);
+    }
+
     for (cellZ = minCellZ; cellZ <= maxCellZ; cellZ++) {
         for (cellX = minCellX; cellX <= maxCellX; cellX++) {
             add_surface_to_cell(cellX, cellZ, surface);
@@ -364,11 +379,20 @@ void add_surface_without_hook(struct Surface *surface) {
  * Does not touch counters or partitions; the caller is responsible.
  */
 bool swap_and_pop_surface_pool(s32 poolType, struct Surface *surface) {
+    struct GrowingArray *pool;
     switch (poolType) {
-        case SURFACE_POOL_DYNAMIC: return growing_array_swap_and_pop(sSurfaceDynamicPool, surface);
-        case SURFACE_POOL_SOC:     return growing_array_swap_and_pop(sSurfaceSOCPool,     surface);
-        default:                   return growing_array_swap_and_pop(sSurfaceStaticPool,  surface);
+        case SURFACE_POOL_DYNAMIC: pool = sSurfaceDynamicPool; break;
+        case SURFACE_POOL_SOC:     pool = sSurfaceSOCPool; break;
+        default:                   pool = sSurfaceStaticPool; break;
     }
+    if (!surface || !pool) { return false; }
+    u32 index = surface->poolIndex;
+    if (index >= pool->count || pool->buffer[index] != surface) { return false; }
+    growing_array_swap_and_pop_index(pool, index);
+    if (index < pool->count) {
+        ((struct Surface *)pool->buffer[index])->poolIndex = index;
+    }
+    return true;
 }
 
 /**
@@ -392,8 +416,8 @@ void remove_surface_from_partition(struct Surface *surface) {
         default:                   nodePool = sSurfaceStaticNodePool;  break;
     }
 
-    for (s32 cellZ = 0; cellZ < NUM_CELLS; cellZ++) {
-        for (s32 cellX = 0; cellX < NUM_CELLS; cellX++) {
+    for (s32 cellZ = surface->cellMinZ; cellZ < surface->cellEndZ; cellZ++) {
+        for (s32 cellX = surface->cellMinX; cellX < surface->cellEndX; cellX++) {
             for (s32 listIndex = 0; listIndex < 3; listIndex++) {
                 struct SurfaceNode *prev = &partition[cellZ][cellX][listIndex];
                 struct SurfaceNode *node = prev->next;
@@ -405,7 +429,11 @@ void remove_surface_from_partition(struct Surface *surface) {
                         continue;
                     }
 
-                    if (growing_array_swap_and_pop(nodePool, node)) {
+                    u32 index = ((struct PooledSurfaceNode *)node)->poolIndex;
+                    if (growing_array_swap_and_pop_index(nodePool, index)) {
+                        if (index < nodePool->count) {
+                            ((struct PooledSurfaceNode *)nodePool->buffer[index])->poolIndex = index;
+                        }
                         prev->next = node->next;
                         gSurfaceNodesAllocated--;
                         node = prev->next;
@@ -418,6 +446,7 @@ void remove_surface_from_partition(struct Surface *surface) {
             }
         }
     }
+    surface->cellEndX = surface->cellEndZ = 0;
 }
 
 /**
@@ -458,15 +487,13 @@ void delete_surface(struct Surface *surface) {
         }
     }
 
-    // Swap-and-pop from the owning pool and update counters
+    swap_and_pop_surface_pool(poolType, surface);
     switch (poolType) {
         case SURFACE_POOL_SOC:
-            growing_array_swap_and_pop(sSurfaceSOCPool, surface);
             gNumSOCSurfaces--;
             gNumSOCSurfaceNodes -= nodesRemoved;
             break;
         case SURFACE_POOL_STATIC:
-            growing_array_swap_and_pop(sSurfaceStaticPool, surface);
             gNumStaticSurfaces--;
             gNumStaticSurfaceNodes -= nodesRemoved;
             break;
@@ -474,7 +501,6 @@ void delete_surface(struct Surface *surface) {
             if (surface->object && surface->object->numSurfaces > 0) {
                 surface->object->numSurfaces--;
             }
-            growing_array_swap_and_pop(sSurfaceDynamicPool, surface);
             break;
     }
     gSurfacesAllocated--;
