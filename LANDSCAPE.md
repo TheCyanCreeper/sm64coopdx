@@ -2,6 +2,12 @@
 
 Peach's Castle and its original grounds occupy a fixed patch of the endless landscape. Climb the grassy banks around the lawn and walk over the crest into the wilderness. A continuous grass mesh joins the original perimeter to the streaming ground in the same area. The rear courtyard shares the grounds. Enter the walled garden through the rear hall door inside the castle. Grassy banks wrap around the outside walls. The courtyard fountain, trees, signs, and Big Booï¿½s Haunt entrance occupy the garden behind the main roof.
 
+## Finding courses
+
+The north-up expedition minimap sits in the bottom-left corner of the grounds and connected outdoor courses. The white marker with a red tip shows Mario's position and facing. Surveyed terrain stays on the map between visits. The dark grid shows unexplored ground. Each visited course has a colored star. The first unvisited course has a gold star, and the other unvisited courses stay hidden.
+
+Tap **End** (the default **D-pad Down** binding) to open or close the fullscreen atlas. Hold that button and flick **C-Up** to zoom the corner minimap in or **C-Down** to zoom out. Release the map button to keep playing at that zoom. Right-drag to pan, scroll to zoom around the pointer, and read its world X and Z in the header. Click a star to set your waypoint. Click the same star again to resume automatic guidance. On a controller, pan with the stick, zoom with C-Up or C-Down, and select the star under the crosshair with A. The minimap's dotted line points toward your waypoint, even beyond its edge. The atlas pauses local gameplay while you browse.
+
 Beyond the home meadow, temperature varies over roughly 41,000-unit intervals and grove density over 24,600-unit intervals. Terrain height, textures and vegetation blend between regions. Broad landings and ridges use a slope profile sampled from the castle lawn. Steeper wilderness faces show the original outdoor rock texture. The seed fixes the locations of outcrops, groves and encounters.
 
 | Region | Scenery | Enemies |
