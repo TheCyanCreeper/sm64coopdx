@@ -249,7 +249,11 @@ static void survey_surroundings(void) {
             for (int dx = -3; dx <= 3; dx++) {
                 s64 x = cx + dx, z = cz + dz;
                 struct MapPatch *p = find_survey_patch(x, z);
-                bool reuse = p && (p->level == gCurrLevelNum || landscape_active());
+                bool reuse = p && p->level == gCurrLevelNum;
+                // Only the course can refine its own surfaces. Keep even a
+                // partial course survey when viewing the site from the grounds.
+                if (p && !reuse && landscape_active())
+                    continue;
                 if (reuse && p->samples == SURVEY_DONE)
                     continue;
                 double ex = x + .5 - aheadX, ez = z + .5 - aheadZ;
@@ -276,6 +280,7 @@ static void survey_surroundings(void) {
         if (best->level != gCurrLevelNum) {
             best->level = gCurrLevelNum;
             best->samples = 0;
+            memset(best->colors, 0, sizeof(best->colors));
         }
         unsigned stop = best->samples < PREVIEW_COUNT ? PREVIEW_COUNT : SURVEY_DONE;
         do {
